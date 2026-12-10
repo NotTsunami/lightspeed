@@ -4,6 +4,7 @@ tokens*.json
 *.db
 *.db-wal
 *.db-shm
+*.db.lock
 
 # Build output
 /bin/

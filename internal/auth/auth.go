@@ -1,6 +1,6 @@
 // Package auth gets Twitch user tokens with the device-code flow for a Public
-// app (no client secret), caches them encrypted where the platform allows, and
-// refreshes them before they expire.
+// app (no client secret), caches them encrypted where the platform allows,
+// refreshes them before they expire, and validates them with Twitch.
 package auth
 
 import (
@@ -18,52 +18,77 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+
+	"github.com/NotTsunami/lightspeed/internal/fsutil"
 )
 
 func log() *zap.SugaredLogger { return zap.S().Named("auth") }
 
 const (
-	deviceEndpoint = "https://id.twitch.tv/oauth2/device"
-	tokenEndpoint  = "https://id.twitch.tv/oauth2/token"
+	deviceEndpoint   = "https://id.twitch.tv/oauth2/device"
+	tokenEndpoint    = "https://id.twitch.tv/oauth2/token"
+	validateEndpoint = "https://id.twitch.tv/oauth2/validate"
 
 	deviceGrant  = "urn:ietf:params:oauth:grant-type:device_code"
 	refreshGrant = "refresh_token"
 
 	// refreshSkew refreshes this long before expiry.
 	refreshSkew = 10 * time.Minute
+
+	// validateEvery is how often Twitch requires a running app to validate its
+	// tokens.
+	validateEvery = time.Hour
 )
 
-// DefaultScopes are the bot account's scopes.
-var DefaultScopes = []string{
+// BotScopes are the bot account's scopes (`lightspeed --auth`).
+var BotScopes = []string{
+	// Chat, and the sub and gift notices that appear in it.
 	"user:read:chat",
 	"user:write:chat",
 	// Twitch's shoutout card.
 	"moderator:manage:shoutouts",
 	"moderator:manage:banned_users",
 	"moderator:manage:chat_messages",
-	"channel:read:subscriptions",
 	"moderator:read:followers",
 	// Lists lurkers, so they earn watch time.
 	"moderator:read:chatters",
 }
 
 // BroadcasterScopes are granted by the channel owner, into a separate token
-// (`lightspeed --auth-broadcaster`).
+// (`lightspeed --auth-broadcaster`). Only the stimulus redeem needs it.
 var BroadcasterScopes = []string{
-	// Subscriber EventSub events.
-	"channel:read:subscriptions",
 	// The stimulus reward and its redemptions.
 	"channel:manage:redemptions",
 }
 
-// ErrNoToken means no token is cached; run the device login.
-var ErrNoToken = errors.New("no stored token; run the device login flow")
+var (
+	// ErrNoToken means no token is cached; run the device login.
+	ErrNoToken = errors.New("no stored token; run the device login flow")
+
+	// ErrReauthRequired means Twitch rejected the saved login for good (it was
+	// revoked, or sat unused past the refresh token's lifetime). Retrying cannot
+	// help; the device login must be run again.
+	ErrReauthRequired = errors.New("the saved Twitch login is no longer valid")
+
+	// ErrWrongAccount means a device login was approved by a different account
+	// than the one required.
+	ErrWrongAccount = errors.New("approved by the wrong Twitch account")
+
+	// errInvalidToken is Twitch's answer to validating a dead access token.
+	errInvalidToken = errors.New("access token is not valid")
+)
 
 // Config configures a Manager.
 type Config struct {
 	ClientID  string
-	Scopes    []string // empty means DefaultScopes
+	Scopes    []string // requested by the device login
 	TokenPath string
+}
+
+// Identity is the Twitch account a token belongs to.
+type Identity struct {
+	UserID string
+	Login  string
 }
 
 // Token is the cached credential set.
@@ -91,9 +116,6 @@ type Manager struct {
 // Open returns a Manager with any cached token loaded. A missing cache is fine;
 // one that can't be decrypted or parsed is logged and treated as no token.
 func Open(cfg Config) (*Manager, error) {
-	if len(cfg.Scopes) == 0 {
-		cfg.Scopes = DefaultScopes
-	}
 	m := &Manager{cfg: cfg, client: &http.Client{Timeout: 15 * time.Second}}
 
 	raw, err := os.ReadFile(cfg.TokenPath)
@@ -145,43 +167,111 @@ func (m *Manager) Ensure(ctx context.Context) error {
 	return m.refresh(ctx)
 }
 
-// RunRefresher refreshes the token ahead of expiry until ctx is cancelled.
-func (m *Manager) RunRefresher(ctx context.Context) {
+// Validate checks the token with Twitch and returns the account it belongs to.
+// Twitch requires this at startup and hourly. A token Twitch no longer accepts
+// is refreshed once; if that fails for good the error is ErrReauthRequired.
+func (m *Manager) Validate(ctx context.Context) (Identity, error) {
+	id, err := m.validate(ctx, m.AccessToken())
+	if !errors.Is(err, errInvalidToken) {
+		return id, err
+	}
+	if err := m.refresh(ctx); err != nil {
+		return Identity{}, err
+	}
+	return m.validate(ctx, m.AccessToken())
+}
+
+// validate asks Twitch who accessToken belongs to.
+func (m *Manager) validate(ctx context.Context, accessToken string) (Identity, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, validateEndpoint, nil)
+	if err != nil {
+		return Identity{}, err
+	}
+	req.Header.Set("Authorization", "OAuth "+accessToken)
+	resp, err := m.client.Do(req)
+	if err != nil {
+		return Identity{}, fmt.Errorf("validate token: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return Identity{}, fmt.Errorf("validate token: %w", err)
+	}
+	switch resp.StatusCode {
+	case http.StatusOK:
+		var v struct {
+			UserID string `json:"user_id"`
+			Login  string `json:"login"`
+		}
+		if err := json.Unmarshal(body, &v); err != nil || v.UserID == "" {
+			return Identity{}, fmt.Errorf("validate token: unexpected reply: %s", strings.TrimSpace(string(body)))
+		}
+		return Identity{UserID: v.UserID, Login: v.Login}, nil
+	case http.StatusUnauthorized:
+		return Identity{}, errInvalidToken
+	default:
+		return Identity{}, fmt.Errorf("validate token: status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+}
+
+// RunRefresher keeps the token usable until ctx is cancelled: it refreshes
+// ahead of expiry and validates hourly. It returns nil when ctx ends, or
+// ErrReauthRequired once Twitch has rejected the login for good.
+func (m *Manager) RunRefresher(ctx context.Context) error {
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
+	validated := time.Now() // the caller validated at startup
 	failures := 0
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return nil
 		case <-tick.C:
 		}
-		if t := m.current(); t.fresh() || t.RefreshToken == "" {
+		t := m.current()
+		if t.RefreshToken == "" {
 			continue
 		}
-		if err := m.refresh(ctx); err != nil {
-			if ctx.Err() != nil {
-				return
+		var err error
+		switch {
+		case !t.fresh():
+			if err = m.refresh(ctx); err == nil {
+				validated = time.Now() // a token Twitch just issued is valid
+				log().Infow("refreshed token", "path", m.cfg.TokenPath)
 			}
-			// Retried every minute, logged every 15.
+		case time.Since(validated) >= validateEvery:
+			if _, err = m.Validate(ctx); err == nil {
+				validated = time.Now()
+			}
+		default:
+			continue
+		}
+		switch {
+		case err == nil:
+			if failures > 0 {
+				log().Infow("token check recovered", "path", m.cfg.TokenPath, "after_attempts", failures)
+				failures = 0
+			}
+		case ctx.Err() != nil:
+			return nil
+		case errors.Is(err, ErrReauthRequired):
+			return err
+		default:
+			// A network or Twitch outage: retried every minute, logged every 15.
 			failures++
 			if failures == 1 || failures%15 == 0 {
-				log().Errorw("token refresh failed; retrying every minute (if this persists, log in again)",
+				log().Warnw("could not refresh or validate the token; retrying every minute",
 					"path", m.cfg.TokenPath, "attempts", failures, "err", err)
 			}
-			continue
 		}
-		if failures > 0 {
-			log().Infow("token refresh recovered", "path", m.cfg.TokenPath, "after_attempts", failures)
-			failures = 0
-		}
-		log().Infow("refreshed token", "path", m.cfg.TokenPath)
 	}
 }
 
-// DeviceLogin prints a URL and code, polls until the user approves, and caches
-// the token.
-func (m *Manager) DeviceLogin(ctx context.Context) error {
+// DeviceLogin prints a URL and code, polls until the user approves, caches the
+// token, and returns the account that approved. When wantLogin is set, that
+// account must be the one approving: any other fails with ErrWrongAccount and
+// its token is not saved.
+func (m *Manager) DeviceLogin(ctx context.Context, wantLogin string) (Identity, error) {
 	var dc struct {
 		DeviceCode      string `json:"device_code"`
 		UserCode        string `json:"user_code"`
@@ -191,10 +281,10 @@ func (m *Manager) DeviceLogin(ctx context.Context) error {
 	}
 	form := url.Values{"client_id": {m.cfg.ClientID}, "scopes": {strings.Join(m.cfg.Scopes, " ")}}
 	if err := m.postForm(ctx, deviceEndpoint, form, &dc); err != nil {
-		return fmt.Errorf("request device code: %w", err)
+		return Identity{}, fmt.Errorf("request device code: %w", err)
 	}
 	if dc.DeviceCode == "" {
-		return errors.New("empty device code from Twitch")
+		return Identity{}, errors.New("empty device code from Twitch")
 	}
 
 	fmt.Println()
@@ -211,26 +301,29 @@ func (m *Manager) DeviceLogin(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return Identity{}, ctx.Err()
 		case <-tick.C:
 		}
 		if time.Now().After(deadline) {
-			return errors.New("device code expired before authorization")
+			return Identity{}, errors.New("device code expired before authorization")
 		}
 		t, status, err := m.pollToken(ctx, dc.DeviceCode)
 		switch {
 		case err != nil:
-			return err
+			return Identity{}, err
 		case status == pollSlowDown:
 			// RFC 8628: slow down by 5 seconds.
 			interval += 5 * time.Second
 			tick.Reset(interval)
 		case status == pollAuthorized:
-			if err := m.update(t); err != nil {
-				return err
+			id, err := m.validate(ctx, t.AccessToken)
+			if err != nil {
+				return Identity{}, fmt.Errorf("check the new token: %w", err)
 			}
-			fmt.Println("Authorization complete. Token saved.")
-			return nil
+			if wantLogin != "" && !strings.EqualFold(id.Login, wantLogin) {
+				return id, fmt.Errorf("%w: %s approved, but it must be %s", ErrWrongAccount, id.Login, wantLogin)
+			}
+			return id, m.update(t)
 		}
 	}
 }
@@ -277,6 +370,8 @@ func (m *Manager) pollToken(ctx context.Context, deviceCode string) (Token, poll
 }
 
 // refresh exchanges the single-use refresh token for a new token and caches it.
+// A refresh token Twitch refuses is ErrReauthRequired; anything else (network,
+// 5xx, rate limit) is worth retrying.
 func (m *Manager) refresh(ctx context.Context) error {
 	old := m.current().RefreshToken
 	if old == "" {
@@ -287,12 +382,19 @@ func (m *Manager) refresh(ctx context.Context) error {
 		"refresh_token": {old},
 		"client_id":     {m.cfg.ClientID},
 	}
-	var tr tokenResponse
-	if err := m.postForm(ctx, tokenEndpoint, form, &tr); err != nil {
+	status, body, err := m.post(ctx, tokenEndpoint, form)
+	if err != nil {
 		return fmt.Errorf("refresh token: %w", err)
 	}
-	if tr.AccessToken == "" {
-		return fmt.Errorf("refresh returned no access token: %s", tr.Message)
+	var tr tokenResponse
+	_ = json.Unmarshal(body, &tr)
+	switch {
+	case status >= 400 && status < 500 && status != http.StatusTooManyRequests:
+		return fmt.Errorf("%w: Twitch refused the refresh token (%d %s)", ErrReauthRequired, status, tr.Message)
+	case status != http.StatusOK:
+		return fmt.Errorf("refresh token: status %d: %s", status, strings.TrimSpace(string(body)))
+	case tr.AccessToken == "":
+		return fmt.Errorf("refresh returned no access token: %s", strings.TrimSpace(string(body)))
 	}
 	t := tr.token()
 	if t.RefreshToken == "" {
@@ -312,7 +414,9 @@ func (m *Manager) current() Token {
 	return m.token
 }
 
-// update makes t current and writes it to the cache.
+// update makes t current and writes it to the cache. The write is atomic:
+// refresh tokens are single-use, so a truncated cache would mean logging in
+// again.
 func (m *Manager) update(t Token) error {
 	m.mu.Lock()
 	m.token = t
@@ -325,7 +429,7 @@ func (m *Manager) update(t Token) error {
 	if err != nil {
 		return fmt.Errorf("encrypt token: %w", err)
 	}
-	return os.WriteFile(m.cfg.TokenPath, blob, 0o600)
+	return fsutil.WriteFile(m.cfg.TokenPath, blob, 0o600)
 }
 
 // tokenResponse is the token endpoint's reply. Message is set on errors.

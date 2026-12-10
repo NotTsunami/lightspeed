@@ -228,7 +228,7 @@ func TestFailedFlushIsRetried(t *testing.T) {
 func TestTrimEvictsIdleCleanUsers(t *testing.T) {
 	st := openTemp(t)
 	for i := range 300 { // a raid's worth of one-time chatters
-		st.MarkSeen(fmt.Sprintf("raider%d", i), fmt.Sprintf("raider%d", i), false, false)
+		st.MarkSeen(fmt.Sprintf("raider%d", i), fmt.Sprintf("raider%d", i), false)
 	}
 	st.AddPoints("regular", "regular", 50)
 	if err := st.Flush(); err != nil {
@@ -260,7 +260,7 @@ func TestTrimEvictsIdleCleanUsers(t *testing.T) {
 func TestTrimCapsCacheSize(t *testing.T) {
 	st := openTemp(t)
 	for i := range 50 {
-		st.MarkSeen(fmt.Sprintf("u%d", i), fmt.Sprintf("u%d", i), false, false)
+		st.MarkSeen(fmt.Sprintf("u%d", i), fmt.Sprintf("u%d", i), false)
 	}
 	if err := st.Flush(); err != nil {
 		t.Fatal(err)
@@ -315,6 +315,21 @@ func TestGambleStats(t *testing.T) {
 	}
 	if u, ok := st2.GetByLogin("gambler"); !ok || u.Gamble != want || u.Points != 1320 {
 		t.Fatalf("GetByLogin = %+v ok=%v, want the same stats and 1320 points", u, ok)
+	}
+}
+
+// TestMarkSeenTracksSubBadge: a chat message's badge sets subscriber status
+// both ways.
+func TestMarkSeenTracksSubBadge(t *testing.T) {
+	st := openTemp(t)
+	st.SetSub("u", "viewer", true) // from a sub notice
+	st.MarkSeen("u", "viewer", true)
+	if !st.Get("u", "").IsSub {
+		t.Fatal("a sub badge should keep subscriber status")
+	}
+	st.MarkSeen("u", "viewer", false)
+	if st.Get("u", "").IsSub {
+		t.Fatal("a message without a sub badge should end subscriber status")
 	}
 }
 

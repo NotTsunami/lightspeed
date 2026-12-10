@@ -25,7 +25,7 @@ func TestTokenCacheRoundTrip(t *testing.T) {
 	if err := m.update(Token{
 		AccessToken:  "access-xyz",
 		RefreshToken: "refresh-xyz",
-		Scopes:       DefaultScopes,
+		Scopes:       BotScopes,
 		ExpiresAt:    time.Now().Add(time.Hour),
 	}); err != nil {
 		t.Fatalf("update: %v", err)
@@ -132,11 +132,107 @@ func TestRefreshFailureKeepsToken(t *testing.T) {
 	fakeTwitch(t, m, func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, `{"status":400,"message":"Invalid refresh token"}`, http.StatusBadRequest)
 	})
-	if err := m.Ensure(context.Background()); err == nil {
-		t.Fatal("expected a refresh error")
+	err := m.Ensure(context.Background())
+	if !errors.Is(err, ErrReauthRequired) {
+		t.Fatalf("a refused refresh token should be ErrReauthRequired, got %v", err)
 	}
 	if m.AccessToken() != "old" {
 		t.Fatal("a failed refresh must not drop the current token")
+	}
+}
+
+// TestTransientRefreshFailureIsRetryable: an outage is not a reason to log in
+// again.
+func TestTransientRefreshFailureIsRetryable(t *testing.T) {
+	m, _ := Open(Config{ClientID: "cid", TokenPath: filepath.Join(t.TempDir(), "t.json")})
+	m.token = Token{AccessToken: "old", RefreshToken: "r1"}
+	fakeTwitch(t, m, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "upstream down", http.StatusServiceUnavailable)
+	})
+	if err := m.Ensure(context.Background()); err == nil || errors.Is(err, ErrReauthRequired) {
+		t.Fatalf("a 503 should be a retryable error, got %v", err)
+	}
+}
+
+// TestValidate: a live token reports its account; a dead one is refreshed
+// once and validated again.
+func TestValidate(t *testing.T) {
+	m, _ := Open(Config{ClientID: "cid", TokenPath: filepath.Join(t.TempDir(), "t.json")})
+	m.token = Token{AccessToken: "revoked", RefreshToken: "r1", ExpiresAt: time.Now().Add(time.Hour)}
+	var refreshes int
+	fakeTwitch(t, m, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/validate":
+			if r.Header.Get("Authorization") != "OAuth new" {
+				http.Error(w, `{"status":401,"message":"invalid access token"}`, http.StatusUnauthorized)
+				return
+			}
+			w.Write([]byte(`{"client_id":"cid","login":"thebot","user_id":"999","scopes":[],"expires_in":5000}`))
+		case "/oauth2/token":
+			refreshes++
+			w.Write([]byte(`{"access_token":"new","refresh_token":"r2","expires_in":14400}`))
+		default:
+			t.Errorf("unexpected request to %s", r.URL.Path)
+		}
+	})
+
+	id, err := m.Validate(context.Background())
+	if err != nil || id != (Identity{UserID: "999", Login: "thebot"}) {
+		t.Fatalf("Validate = %+v, %v", id, err)
+	}
+	if refreshes != 1 || m.AccessToken() != "new" {
+		t.Fatalf("refreshes = %d, token = %q; want one refresh to the new token", refreshes, m.AccessToken())
+	}
+	if _, err := m.Validate(context.Background()); err != nil || refreshes != 1 {
+		t.Fatalf("a live token should validate without another refresh: %v, refreshes = %d", err, refreshes)
+	}
+}
+
+// TestValidateRevokedLogin: when the refresh is refused too, the caller is told
+// to log in again.
+func TestValidateRevokedLogin(t *testing.T) {
+	m, _ := Open(Config{ClientID: "cid", TokenPath: filepath.Join(t.TempDir(), "t.json")})
+	m.token = Token{AccessToken: "revoked", RefreshToken: "r1", ExpiresAt: time.Now().Add(time.Hour)}
+	fakeTwitch(t, m, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth2/validate" {
+			http.Error(w, `{"status":401,"message":"invalid access token"}`, http.StatusUnauthorized)
+			return
+		}
+		http.Error(w, `{"status":400,"message":"Invalid refresh token"}`, http.StatusBadRequest)
+	})
+	if _, err := m.Validate(context.Background()); !errors.Is(err, ErrReauthRequired) {
+		t.Fatalf("err = %v, want ErrReauthRequired", err)
+	}
+}
+
+// TestDeviceLoginRejectsWrongAccount: a login that must come from one account
+// is not saved when another approves it.
+func TestDeviceLoginRejectsWrongAccount(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.json")
+	m, _ := Open(Config{ClientID: "cid", TokenPath: path})
+	fakeTwitch(t, m, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/device":
+			w.Write([]byte(`{"device_code":"dc","user_code":"ABCD","verification_uri":"https://example.invalid","expires_in":60,"interval":1}`))
+		case "/oauth2/token":
+			w.Write([]byte(`{"access_token":"a","refresh_token":"r","expires_in":14400}`))
+		case "/oauth2/validate":
+			w.Write([]byte(`{"login":"thebot","user_id":"999"}`))
+		}
+	})
+
+	id, err := m.DeviceLogin(context.Background(), "TheStreamer")
+	if !errors.Is(err, ErrWrongAccount) || id.Login != "thebot" {
+		t.Fatalf("DeviceLogin = %+v, %v; want ErrWrongAccount naming thebot", id, err)
+	}
+	if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatal("the wrong account's token was saved")
+	}
+	if id, err := m.DeviceLogin(context.Background(), "THEBOT"); err != nil || id.UserID != "999" {
+		t.Fatalf("matching account: %+v, %v", id, err)
+	}
+	if reloaded, _ := Open(Config{ClientID: "cid", TokenPath: path}); reloaded.AccessToken() != "a" {
+		t.Fatal("the right account's token was not saved")
 	}
 }
 

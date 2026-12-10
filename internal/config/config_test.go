@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -9,7 +11,6 @@ import (
 func baseValid() *Config {
 	c := &Config{}
 	c.applyDefaults()
-	c.Twitch.Username = "bot"
 	c.Twitch.Channel = "chan"
 	c.Auth.ClientID = "cid"
 	return c
@@ -330,5 +331,27 @@ func TestLoyaltyIntervalValidation(t *testing.T) {
 	c.Loyalty.Enabled = false
 	if err := c.Validate(); err != nil {
 		t.Fatalf("the interval should not matter with loyalty off: %v", err)
+	}
+}
+
+// TestSaveRoundTrip: a saved config loads back, and old keys the bot no longer
+// has (twitch.username, auth.scopes) are ignored rather than rejected.
+func TestSaveRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	c := baseValid()
+	c.Timers = []TimerConfig{{Name: "t", IntervalSeconds: 60, Message: "hi"}}
+	if err := Save(path, c); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil || loaded.Twitch.Channel != "chan" || len(loaded.Timers) != 1 {
+		t.Fatalf("round trip: %+v, %v", loaded, err)
+	}
+	old := "[twitch]\nusername = 'bot'\nchannel = 'chan'\n[auth]\nclient_id = 'cid'\nscopes = []\n"
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err != nil {
+		t.Fatalf("a config with removed keys should still load: %v", err)
 	}
 }

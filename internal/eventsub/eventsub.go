@@ -35,15 +35,24 @@ type SubSpec struct {
 
 // Event is a notification, reduced to the fields the bot uses.
 type Event struct {
-	Type      string // subscription type, e.g. "channel.subscribe"
+	Type      string // subscription type, e.g. "channel.follow"
 	UserID    string
 	UserLogin string
 	UserName  string
 
-	CumulativeMonths int    // resub total months (channel.subscription.message)
-	Total            int    // gifted subs (channel.subscription.gift)
-	Message          string // chat text (channel.chat.message)
-	IsGift           bool   // channel.subscribe for a gift recipient
+	Message string // chat text (channel.chat.message)
+
+	// Chat notices (channel.chat.notification): the User fields are the chatter
+	// the notice is about, empty when Anonymous.
+	NoticeType       string // "sub", "resub", "sub_gift", "community_sub_gift", ...
+	Anonymous        bool   // an anonymous gifter
+	CumulativeMonths int    // resub: total months subscribed
+	Total            int    // community_sub_gift: how many subs were gifted
+	// sub_gift: who received it, and the community gift it is part of ("" for a
+	// gift to one chosen viewer).
+	RecipientID     string
+	RecipientLogin  string
+	CommunityGiftID string
 
 	FromBroadcasterLogin string
 	FromBroadcasterName  string
@@ -53,7 +62,8 @@ type Event struct {
 	RedemptionID string
 	RewardID     string
 
-	// Chat (channel.chat.message): the User fields are the chatter.
+	// Chat (channel.chat.message and .notification): the User fields are the
+	// chatter.
 	BroadcasterID string
 	MessageID     string
 	Badges        map[string]int // set -> version, e.g. "subscriber" -> 12
@@ -453,10 +463,7 @@ type eventEnvelope struct {
 		UserLogin string `json:"user_login"`
 		UserName  string `json:"user_name"`
 
-		CumulativeMonths int  `json:"cumulative_months"`
-		Total            int  `json:"total"`
-		IsGift           bool `json:"is_gift"`
-		Message          struct {
+		Message struct {
 			Text string `json:"text"`
 		} `json:"message"`
 
@@ -481,6 +488,21 @@ type eventEnvelope struct {
 			ID    string `json:"id"`
 		} `json:"badges"`
 		SourceBroadcasterUserID *string `json:"source_broadcaster_user_id"`
+
+		// channel.chat.notification: only the object for NoticeType is set.
+		NoticeType         string `json:"notice_type"`
+		ChatterIsAnonymous bool   `json:"chatter_is_anonymous"`
+		Resub              *struct {
+			CumulativeMonths int `json:"cumulative_months"`
+		} `json:"resub"`
+		SubGift *struct {
+			RecipientUserID    string  `json:"recipient_user_id"`
+			RecipientUserLogin string  `json:"recipient_user_login"`
+			CommunityGiftID    *string `json:"community_gift_id"`
+		} `json:"sub_gift"`
+		CommunitySubGift *struct {
+			Total int `json:"total"`
+		} `json:"community_sub_gift"`
 	} `json:"event"`
 }
 
@@ -505,10 +527,9 @@ func (c *Client) dispatch(subType string, payload json.RawMessage) {
 		UserID:               e.UserID,
 		UserLogin:            e.UserLogin,
 		UserName:             e.UserName,
-		CumulativeMonths:     e.CumulativeMonths,
-		Total:                e.Total,
-		IsGift:               e.IsGift,
 		Message:              e.Message.Text,
+		NoticeType:           e.NoticeType,
+		Anonymous:            e.ChatterIsAnonymous,
 		FromBroadcasterLogin: e.FromBroadcasterUserLogin,
 		FromBroadcasterName:  e.FromBroadcasterUserName,
 		Viewers:              e.Viewers,
@@ -522,6 +543,18 @@ func (c *Client) dispatch(subType string, payload json.RawMessage) {
 	}
 	if e.SourceBroadcasterUserID != nil {
 		ev.SourceBroadcasterID = *e.SourceBroadcasterUserID
+	}
+	if e.Resub != nil {
+		ev.CumulativeMonths = e.Resub.CumulativeMonths
+	}
+	if g := e.SubGift; g != nil {
+		ev.RecipientID, ev.RecipientLogin = g.RecipientUserID, g.RecipientUserLogin
+		if g.CommunityGiftID != nil {
+			ev.CommunityGiftID = *g.CommunityGiftID
+		}
+	}
+	if e.CommunitySubGift != nil {
+		ev.Total = e.CommunitySubGift.Total
 	}
 	if len(e.Badges) > 0 {
 		ev.Badges = make(map[string]int, len(e.Badges))

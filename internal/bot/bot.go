@@ -255,7 +255,7 @@ func (b *Bot) onMessage(m Message) {
 
 	if !foreign {
 		b.loyalty.MarkActive(m.User.ID, m.User.Name)
-		b.store.MarkSeen(m.User.ID, m.User.Name, isSub, false)
+		b.store.MarkSeen(m.User.ID, m.User.Name, isSub)
 		b.resolveFollower(m.User.ID, m.User.Name)
 	}
 	if shared {

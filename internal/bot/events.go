@@ -22,32 +22,8 @@ func (b *Bot) HandleEvent(ev eventsub.Event) {
 		b.SetSharedChat(true)
 	case "channel.shared_chat.end":
 		b.SetSharedChat(false)
-	case "channel.subscribe":
-		b.store.SetSub(ev.UserID, ev.UserLogin, true)
-		if ev.IsGift {
-			log().Debugw("gift sub received", "user", ev.UserLogin) // the gifter's line is logged once
-		} else {
-			log().Infow("new subscriber", "user", ev.UserLogin)
-		}
-		// Gift subs are announced once, for the gifter (channel.subscription.gift),
-		// not once per recipient.
-		if !ev.IsGift {
-			b.announce(b.cfg.Events.SubMessage, "{user}", eventName(ev))
-		}
-	case "channel.subscription.message":
-		b.store.SetSub(ev.UserID, ev.UserLogin, true)
-		log().Infow("resubscription", "user", ev.UserLogin, "months", ev.CumulativeMonths)
-		b.announce(b.cfg.Events.ResubMessage,
-			"{user}", eventName(ev),
-			"{months}", strconv.Itoa(ev.CumulativeMonths))
-	case "channel.subscription.gift":
-		log().Infow("gifted subs", "user", gifterName(ev), "count", ev.Total)
-		b.announce(b.cfg.Events.GiftSubMessage,
-			"{user}", gifterName(ev),
-			"{count}", strconv.Itoa(ev.Total))
-	case "channel.subscription.end":
-		b.store.SetSub(ev.UserID, ev.UserLogin, false)
-		log().Infow("subscription ended", "user", ev.UserLogin)
+	case "channel.chat.notification":
+		b.handleNotice(ev)
 	case "channel.follow":
 		b.markFollowerChecked(ev.UserID)
 		log().Infow("new follower", "user", ev.UserLogin)
@@ -67,6 +43,44 @@ func (b *Bot) HandleEvent(ev eventsub.Event) {
 	}
 }
 
+// handleNotice handles the subscription notices Twitch posts in chat, which
+// the bot's own login can read. Notices from the other channels of a shared
+// chat have their own "shared_chat_" types and are ignored.
+func (b *Bot) handleNotice(ev eventsub.Event) {
+	switch ev.NoticeType {
+	case "sub":
+		b.store.SetSub(ev.UserID, ev.UserLogin, true)
+		log().Infow("new subscriber", "user", ev.UserLogin)
+		b.announce(b.cfg.Events.SubMessage, "{user}", eventName(ev))
+	case "resub":
+		b.store.SetSub(ev.UserID, ev.UserLogin, true)
+		log().Infow("resubscription", "user", ev.UserLogin, "months", ev.CumulativeMonths)
+		b.announce(b.cfg.Events.ResubMessage,
+			"{user}", eventName(ev),
+			"{months}", strconv.Itoa(ev.CumulativeMonths))
+	case "sub_gift":
+		if ev.RecipientID != "" {
+			b.store.SetSub(ev.RecipientID, ev.RecipientLogin, true)
+		}
+		// A gift from a batch is announced once for the batch, by its
+		// community_sub_gift notice, not once per recipient.
+		if ev.CommunityGiftID == "" {
+			b.announceGift(ev, 1)
+		}
+	case "community_sub_gift":
+		b.announceGift(ev, ev.Total)
+	case "gift_paid_upgrade", "prime_paid_upgrade":
+		// A gifted or Prime sub continued as a paid one.
+		b.store.SetSub(ev.UserID, ev.UserLogin, true)
+	}
+}
+
+func (b *Bot) announceGift(ev eventsub.Event, count int) {
+	log().Infow("gifted subs", "user", gifterName(ev), "count", count)
+	b.announce(b.cfg.Events.GiftSubMessage,
+		"{user}", gifterName(ev),
+		"{count}", strconv.Itoa(count))
+}
 
 // Follow announcements are rationed, so a wave of follow bots (whose names
 // the attacker picks) can't flood chat through the bot.
@@ -161,7 +175,7 @@ func eventName(ev eventsub.Event) string {
 
 // gifterName names the gifter, or says it was anonymous.
 func gifterName(ev eventsub.Event) string {
-	if ev.UserName == "" && ev.UserLogin == "" {
+	if ev.Anonymous || (ev.UserName == "" && ev.UserLogin == "") {
 		return "an anonymous gifter"
 	}
 	return eventName(ev)

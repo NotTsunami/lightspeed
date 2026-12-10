@@ -422,12 +422,8 @@
     </p>
 
     <section>
-      <div class="sec-head"><span class="num"></span><h2>Twitch</h2><span class="tag">identity</span></div>
+      <div class="sec-head"><span class="num"></span><h2>Twitch</h2><span class="tag">channel</span></div>
       <div class="grid">
-        <div class="field">
-          <label>Bot username <span class="hint">(lowercase)</span></label>
-          <input type="text" data-path="Twitch.Username" autocomplete="off" placeholder="mybotname" />
-        </div>
         <div class="field">
           <label>Channel <span class="hint">(lowercase)</span></label>
           <input type="text" data-path="Twitch.Channel" autocomplete="off" placeholder="mychannel" />
@@ -440,6 +436,7 @@
           <span class="hint">Skips moderation and commands; your viewers keep earning watch-time.</span>
         </div>
       </div>
+      <p class="module-desc">The bot chats as whichever account approved <code>lightspeed --auth</code>.</p>
     </section>
 
     <section>
@@ -452,10 +449,6 @@
         <div class="field">
           <label>Token cache path</label>
           <input type="text" data-path="Auth.TokenPath" placeholder="tokens.json" />
-        </div>
-        <div class="field">
-          <label>Scopes <span class="hint">(one per line; blank = defaults)</span></label>
-          <textarea data-path="Auth.Scopes" data-type="lines"></textarea>
         </div>
       </div>
     </section>

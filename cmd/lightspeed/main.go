@@ -20,6 +20,7 @@ import (
 	"github.com/NotTsunami/lightspeed/internal/config"
 	"github.com/NotTsunami/lightspeed/internal/eventsub"
 	"github.com/NotTsunami/lightspeed/internal/filters"
+	"github.com/NotTsunami/lightspeed/internal/fsutil"
 	"github.com/NotTsunami/lightspeed/internal/helix"
 	"github.com/NotTsunami/lightspeed/internal/logging"
 	"github.com/NotTsunami/lightspeed/internal/loyalty"
@@ -40,7 +41,7 @@ func main() {
 func run() error {
 	configPath := flag.String("config", "config.toml", "path to TOML config file")
 	doAuth := flag.Bool("auth", false, "run the interactive device-code login and exit")
-	doAuthBroadcaster := flag.Bool("auth-broadcaster", false, "authorize the broadcaster account for subscriber events and exit")
+	doAuthBroadcaster := flag.Bool("auth-broadcaster", false, "authorize the channel owner's account for the stimulus redeem and exit")
 	debug := flag.Bool("debug", false, "enable debug logging")
 	logFormat := flag.String("log-format", "console", "log output format: console (readable) or json (for log collectors)")
 	flag.Parse()
@@ -61,35 +62,56 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// --auth and --auth-broadcaster each run one device login and exit. The
-	// broadcaster token covers what only the channel owner can authorize.
-	botAuth := auth.Config{ClientID: cfg.Auth.ClientID, Scopes: cfg.Auth.Scopes, TokenPath: cfg.Auth.TokenPath}
+	// --auth and --auth-broadcaster each run one device login and exit. The bot
+	// chats as whichever account approves --auth; the broadcaster token covers
+	// the one thing only the channel owner can authorize, the stimulus redeem.
+	botAuth := auth.Config{ClientID: cfg.Auth.ClientID, Scopes: auth.BotScopes, TokenPath: cfg.Auth.TokenPath}
 	broadcasterAuth := auth.Config{ClientID: cfg.Auth.ClientID, Scopes: auth.BroadcasterScopes, TokenPath: cfg.Auth.BroadcasterTokenPath}
 	if *doAuth {
-		return login(ctx, botAuth)
+		fmt.Println("The bot will chat as whichever Twitch account approves this. To use a separate bot account, log in to Twitch as that account first.")
+		return login(ctx, botAuth, "")
 	}
 	if *doAuthBroadcaster {
-		fmt.Println("Approve this authorization while logged in as the BROADCASTER (the channel owner), not the bot account.")
-		return login(ctx, broadcasterAuth)
+		fmt.Printf("Approve this while logged in to Twitch as %s (the channel owner).\n", cfg.Twitch.Channel)
+		return login(ctx, broadcasterAuth, cfg.Twitch.Channel)
 	}
 
-	tok, ok, err := openToken(ctx, botAuth)
+	// One bot per database. A second would double every reply and award, and the
+	// two would use up each other's single-use refresh tokens.
+	unlock, err := fsutil.Lock(cfg.Database.Path + ".lock")
 	switch {
+	case errors.Is(err, fsutil.ErrLocked):
+		return fmt.Errorf("another lightspeed is already running on %s", cfg.Database.Path)
+	case err != nil:
+		return fmt.Errorf("lock the database: %w", err)
+	}
+	defer unlock()
+
+	tok, botUser, err := openToken(ctx, botAuth)
+	switch {
+	case errors.Is(err, auth.ErrNoToken):
+		return errors.New("not logged in; run `lightspeed --auth` once to authorize")
+	case errors.Is(err, auth.ErrReauthRequired):
+		return fmt.Errorf("%w; run `lightspeed --auth` to log in again", err)
 	case err != nil:
 		return fmt.Errorf("auth: %w", err)
-	case !ok:
-		return errors.New("no token stored; run `lightspeed --auth` once to authorize")
 	}
 	if missing := tok.MissingScopes(requiredChatScopes); len(missing) > 0 {
 		return fmt.Errorf("the bot token is missing %s, which chat needs; run `lightspeed --auth` to re-authorize", strings.Join(missing, ", "))
 	}
-	if missing := tok.MissingScopes(auth.DefaultScopes); len(missing) > 0 {
+	if missing := tok.MissingScopes(auth.BotScopes); len(missing) > 0 {
 		log().Warnw("the bot token lacks some optional permissions; run `lightspeed --auth` to grant them", "missing", strings.Join(missing, ","))
 	}
-	bcastTok, hasBroadcaster, err := openToken(ctx, broadcasterAuth)
-	if err != nil {
-		return fmt.Errorf("broadcaster auth: %w", err)
-	}
+
+	// A login Twitch rejects for good stops the bot: it could only fail from
+	// then on, while looking alive.
+	ctx, fail := context.WithCancelCause(ctx)
+	defer fail(nil)
+	go func() {
+		if err := tok.RunRefresher(ctx); err != nil {
+			fail(fmt.Errorf("%w; run `lightspeed --auth` to log in again", err))
+		}
+	}()
 
 	st, err := store.Open(cfg.Database.Path)
 	if err != nil {
@@ -105,15 +127,15 @@ func run() error {
 	go st.RunFlusher(2*time.Second, flushStop)
 	defer close(flushStop)
 
-	lm := loyalty.New(st, cfg.Loyalty, cfg.Twitch.Username) // the bot never earns its own points
+	lm := loyalty.New(st, cfg.Loyalty, botUser.Login) // the bot never earns its own points
 	fe := filters.New(cfg.Filters)
 
 	hx := helix.New(cfg.Auth.ClientID, tok.AccessToken, &http.Client{Timeout: 15 * time.Second})
-	broadcasterID, moderatorID, err := resolveChannelIDs(ctx, hx, cfg)
+	broadcasterID, err := channelID(ctx, hx, cfg.Twitch.Channel, botUser)
 	if err != nil {
-		return fmt.Errorf("look up channel and bot accounts: %w", err)
+		return err
 	}
-	api := twitchAPI{hx: hx, broadcasterID: broadcasterID, actorID: moderatorID}
+	api := twitchAPI{hx: hx, broadcasterID: broadcasterID, actorID: botUser.UserID}
 	b := bot.New(cfg, st, fe, lm, bot.Deps{
 		Chat:          api,
 		Moderator:     api,
@@ -121,7 +143,7 @@ func run() error {
 		Chatters:      api,
 		Shoutouts:     api,
 		BroadcasterID: broadcasterID,
-		BotID:         moderatorID,
+		BotID:         botUser.UserID,
 	})
 	syncStreamState(ctx, hx, b, cfg, broadcasterID)
 	go watchStreamState(ctx, hx, b, broadcasterID)
@@ -133,37 +155,19 @@ func run() error {
 		go pollChatters(ctx, api, lm, cfg.Loyalty.IntervalSeconds)
 	}
 
-	go tok.RunRefresher(ctx)
-
-	// Two EventSub sessions, split by which token may authorize each event, both
-	// feeding the same handler.
-	botSpecs, broadcasterSpecs := eventSubSpecs(broadcasterID, moderatorID)
-
-	esBot := eventsub.New("", hx, botSpecs, b.HandleEvent).Named("bot")
-	go runEventSub(ctx, esBot, "bot")
-
-	if hasBroadcaster {
-		hxBroadcaster := helix.New(cfg.Auth.ClientID, bcastTok.AccessToken, &http.Client{Timeout: 15 * time.Second})
-		if owner, oerr := hxBroadcaster.GetUserByLogin(ctx, ""); oerr == nil && owner.ID != broadcasterID {
-			log().Warnw("broadcaster token belongs to a different account; subscriber events will fail. Re-run `lightspeed --auth-broadcaster` and approve while logged in as the broadcaster",
-				"authorized_as", owner.Login, "channel", cfg.Twitch.Channel)
-		}
-		if cfg.Stimulus.Enabled {
-			broadcasterSpecs = setupStimulus(ctx, b, hxBroadcaster, broadcasterID, cfg.Stimulus, broadcasterSpecs)
-		}
-		go bcastTok.RunRefresher(ctx)
-		esBroadcaster := eventsub.New("", hxBroadcaster, broadcasterSpecs, b.HandleEvent).Named("broadcaster")
-		go runEventSub(ctx, esBroadcaster, "broadcaster")
-	} else {
-		log().Warnw("broadcaster token not configured; subscriber events (subs/resubs/gift subs) are disabled. Run `lightspeed --auth-broadcaster` and approve as the broadcaster to enable them")
-		if cfg.Stimulus.Enabled {
-			log().Warnw("stimulus.enabled but the broadcaster token is not configured; the stimulus redeem is disabled. Run `lightspeed --auth-broadcaster` and approve as the broadcaster to enable it")
-		}
+	if cfg.Stimulus.Enabled {
+		startStimulus(ctx, cfg, b, broadcasterAuth, broadcasterID)
 	}
 
-	log().Infow("starting Twitch-Lightspeed", "channel", cfg.Twitch.Channel)
+	es := eventsub.New("", hx, eventSubSpecs(broadcasterID, botUser.UserID), b.HandleEvent).Named("bot")
+	go runEventSub(ctx, es, "bot")
+
+	log().Infow("starting lightspeed", "channel", cfg.Twitch.Channel, "chatting_as", botUser.Login)
 	if err := b.Run(ctx); err != nil && ctx.Err() == nil {
 		return err
+	}
+	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
+		return cause
 	}
 	log().Infow("shutting down")
 	return nil
@@ -172,90 +176,125 @@ func run() error {
 // requiredChatScopes must be on the bot token.
 var requiredChatScopes = []string{"user:read:chat", "user:write:chat"}
 
-// login runs the interactive device login for one token cache.
-func login(ctx context.Context, cfg auth.Config) error {
+// login runs the interactive device login for one token cache. wantLogin,
+// when set, is the only account allowed to approve it.
+func login(ctx context.Context, cfg auth.Config, wantLogin string) error {
 	m, err := auth.Open(cfg)
-	if err == nil {
-		err = m.DeviceLogin(ctx)
-	}
 	if err != nil {
 		return fmt.Errorf("login: %w", err)
 	}
+	id, err := m.DeviceLogin(ctx, wantLogin)
+	switch {
+	case errors.Is(err, auth.ErrWrongAccount):
+		return fmt.Errorf("%w. Nothing was saved. Log in to Twitch as %s in your browser (a private window works), then run this again", err, wantLogin)
+	case err != nil:
+		return fmt.Errorf("login: %w", err)
+	}
+	fmt.Printf("Authorized as %s. Token saved to %s.\n", id.Login, cfg.TokenPath)
 	return nil
 }
 
-// openToken loads a cached token, refreshing it if needed. ok is false when
-// nothing is cached.
-func openToken(ctx context.Context, cfg auth.Config) (m *auth.Manager, ok bool, err error) {
-	m, err = auth.Open(cfg)
+// openToken loads a cached token, refreshes it if needed, and validates it
+// with Twitch, returning the account it belongs to. With nothing cached the
+// error is auth.ErrNoToken.
+func openToken(ctx context.Context, cfg auth.Config) (*auth.Manager, auth.Identity, error) {
+	m, err := auth.Open(cfg)
 	if err != nil {
-		return nil, false, err
+		return nil, auth.Identity{}, err
 	}
-	switch err := m.Ensure(ctx); {
-	case errors.Is(err, auth.ErrNoToken):
-		return nil, false, nil
-	case err != nil:
-		return nil, false, err
+	checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := m.Ensure(checkCtx); err != nil {
+		return nil, auth.Identity{}, err
 	}
-	return m, true, nil
+	id, err := m.Validate(checkCtx)
+	if err != nil {
+		return nil, auth.Identity{}, err
+	}
+	return m, id, nil
 }
 
-// resolveChannelIDs looks up the channel's and the bot's user IDs.
-func resolveChannelIDs(ctx context.Context, hx *helix.Client, cfg *config.Config) (broadcasterID, moderatorID string, err error) {
+// channelID looks up the channel's user ID. When the bot runs as the channel
+// owner's own account, that is the bot's ID.
+func channelID(ctx context.Context, hx *helix.Client, channel string, botUser auth.Identity) (string, error) {
+	if strings.EqualFold(channel, botUser.Login) {
+		return botUser.UserID, nil
+	}
 	lookupCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-
-	broadcaster, err := hx.GetUserByLogin(lookupCtx, cfg.Twitch.Channel)
-	if err != nil {
-		return "", "", err
+	broadcaster, err := hx.GetUserByLogin(lookupCtx, channel)
+	switch {
+	case errors.Is(err, helix.ErrUserNotFound):
+		return "", fmt.Errorf("twitch.channel %q is not a Twitch account", channel)
+	case err != nil:
+		return "", fmt.Errorf("look up the channel: %w", err)
 	}
-	botUser, err := hx.GetUserByLogin(lookupCtx, cfg.Twitch.Username)
-	if err != nil {
-		return "", "", err
-	}
-	return broadcaster.ID, botUser.ID, nil
+	return broadcaster.ID, nil
 }
 
-// eventSubSpecs returns the subscriptions for the bot token and for the
-// broadcaster token (subscriber events only the channel owner can grant).
-func eventSubSpecs(broadcasterID, moderatorID string) (botSpecs, broadcasterSpecs []eventsub.SubSpec) {
-	chan1 := map[string]string{"broadcaster_user_id": broadcasterID}
-	botSpecs = []eventsub.SubSpec{
-		{Type: "channel.chat.message", Version: "1", Condition: map[string]string{"broadcaster_user_id": broadcasterID, "user_id": moderatorID}},
-		{Type: "channel.follow", Version: "2", Condition: map[string]string{"broadcaster_user_id": broadcasterID, "moderator_user_id": moderatorID}},
+// eventSubSpecs returns the bot session's subscriptions, all of which the
+// bot's own login may create. Subs and gifts arrive as chat notifications.
+func eventSubSpecs(broadcasterID, botID string) []eventsub.SubSpec {
+	channel := map[string]string{"broadcaster_user_id": broadcasterID}
+	chat := map[string]string{"broadcaster_user_id": broadcasterID, "user_id": botID}
+	return []eventsub.SubSpec{
+		{Type: "channel.chat.message", Version: "1", Condition: chat},
+		{Type: "channel.chat.notification", Version: "1", Condition: chat},
+		{Type: "channel.follow", Version: "2", Condition: map[string]string{"broadcaster_user_id": broadcasterID, "moderator_user_id": botID}},
 		{Type: "channel.raid", Version: "1", Condition: map[string]string{"to_broadcaster_user_id": broadcasterID}},
-		{Type: "stream.online", Version: "1", Condition: chan1},
-		{Type: "stream.offline", Version: "1", Condition: chan1},
-		{Type: "channel.shared_chat.begin", Version: "1", Condition: chan1},
-		{Type: "channel.shared_chat.end", Version: "1", Condition: chan1},
+		{Type: "stream.online", Version: "1", Condition: channel},
+		{Type: "stream.offline", Version: "1", Condition: channel},
+		{Type: "channel.shared_chat.begin", Version: "1", Condition: channel},
+		{Type: "channel.shared_chat.end", Version: "1", Condition: channel},
 	}
-	broadcasterSpecs = []eventsub.SubSpec{
-		{Type: "channel.subscribe", Version: "1", Condition: chan1},
-		{Type: "channel.subscription.message", Version: "1", Condition: chan1},
-		{Type: "channel.subscription.gift", Version: "1", Condition: chan1},
-		{Type: "channel.subscription.end", Version: "1", Condition: chan1},
-	}
-	return botSpecs, broadcasterSpecs
 }
 
-// setupStimulus ensures the stimulus reward exists, wires the bot to it, and
-// adds its redemptions to specs. On failure it logs and returns specs unchanged.
-func setupStimulus(ctx context.Context, b *bot.Bot, hx *helix.Client, broadcasterID string, cfg config.StimulusConfig, specs []eventsub.SubSpec) []eventsub.SubSpec {
-	rewardID, err := ensureCustomReward(ctx, hx, broadcasterID, cfg)
+// startStimulus turns on the stimulus redeem. It runs on the channel owner's
+// token: only that account can create a reward and settle its redemptions. Any
+// failure leaves the redeem off and the rest of the bot running.
+func startStimulus(ctx context.Context, cfg *config.Config, b *bot.Bot, authCfg auth.Config, broadcasterID string) {
+	const hint = "run `lightspeed --auth-broadcaster` and approve as the channel owner"
+	tok, owner, err := openToken(ctx, authCfg)
+	switch {
+	case errors.Is(err, auth.ErrNoToken), errors.Is(err, auth.ErrReauthRequired):
+		log().Warnw("stimulus.enabled, but the channel owner has not authorized it; the redeem is off. To enable it, " + hint)
+		return
+	case err != nil:
+		log().Errorw("stimulus: could not use the channel owner's login; the redeem is off", "err", err)
+		return
+	case owner.UserID != broadcasterID:
+		log().Errorw("stimulus: the broadcaster token belongs to another account; the redeem is off. To fix it, "+hint,
+			"authorized_as", owner.Login, "channel", cfg.Twitch.Channel)
+		return
+	}
+
+	hx := helix.New(cfg.Auth.ClientID, tok.AccessToken, &http.Client{Timeout: 15 * time.Second})
+	rewardID, err := ensureCustomReward(ctx, hx, broadcasterID, cfg.Stimulus)
 	if err != nil {
-		log().Errorw("stimulus: could not ensure the channel-point reward; the redeem is disabled", "err", err)
-		return specs
+		log().Errorw("stimulus: could not ensure the channel-point reward; the redeem is off", "err", err)
+		return
 	}
 	b.SetStimulus(rewardID, twitchAPI{hx: hx, broadcasterID: broadcasterID})
-	log().Infow("stimulus redeem ready", "reward", cfg.RewardTitle, "reward_id", rewardID, "points", cfg.Points)
-	return append(specs, eventsub.SubSpec{
+	log().Infow("stimulus redeem ready", "reward", cfg.Stimulus.RewardTitle, "reward_id", rewardID, "points", cfg.Stimulus.Points)
+
+	// A token Twitch no longer accepts ends its session: the redeem's EventSub
+	// connection is closed rather than left retrying with a dead login.
+	ctx, stop := context.WithCancel(ctx)
+	go func() {
+		if err := tok.RunRefresher(ctx); err != nil {
+			log().Errorw("the channel owner's login is no longer valid; the stimulus redeem is off. To fix it, "+hint+", then restart", "err", err)
+			stop()
+		}
+	}()
+	es := eventsub.New("", hx, []eventsub.SubSpec{{
 		Type:    "channel.channel_points_custom_reward_redemption.add",
 		Version: "1",
 		Condition: map[string]string{
 			"broadcaster_user_id": broadcasterID,
 			"reward_id":           rewardID,
 		},
-	})
+	}}, b.HandleEvent).Named("broadcaster")
+	go runEventSub(ctx, es, "broadcaster")
 }
 
 // ensureCustomReward reuses this app's reward with the configured title or

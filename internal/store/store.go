@@ -502,20 +502,15 @@ func (s *Store) SetFollower(id, login string, isFollower bool) (was bool) {
 	return was
 }
 
-// MarkSeen records a chat sighting. It only upgrades sub/follower status: a
-// badge missing from one message doesn't prove anything. Downgrades come from
-// SetSub and SetFollower.
-func (s *Store) MarkSeen(id, login string, isSub, isFollower bool) {
+// MarkSeen records a chat message from the user. Its badges are the record of
+// subscriber status, so a message without a sub badge ends it; viewers who
+// never chat keep the status their last sub notice gave them.
+func (s *Store) MarkSeen(id, login string, isSub bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u := s.getOrLoadLocked(id, login)
 	u.LastSeen = time.Now().Unix()
-	if isSub {
-		u.IsSub = true
-	}
-	if isFollower {
-		u.IsFollower = true
-	}
+	u.IsSub = isSub
 	s.dirty[id] = struct{}{}
 }
 

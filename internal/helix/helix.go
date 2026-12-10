@@ -153,13 +153,9 @@ type User struct {
 	Name  string `json:"display_name"`
 }
 
-// GetUserByLogin resolves a login. An empty login returns the token's owner.
+// GetUserByLogin resolves a login.
 func (c *Client) GetUserByLogin(ctx context.Context, login string) (User, error) {
-	q := url.Values{}
-	if login != "" {
-		q.Set("login", login)
-	}
-	users, err := data[User](ctx, c, http.MethodGet, "/users", q, nil)
+	users, err := data[User](ctx, c, http.MethodGet, "/users", url.Values{"login": {login}}, nil)
 	if err != nil {
 		return User{}, err
 	}

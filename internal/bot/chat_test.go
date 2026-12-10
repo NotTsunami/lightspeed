@@ -446,6 +446,91 @@ func TestCommandsDoNotEchoArbitraryText(t *testing.T) {
 	}
 }
 
+func notice(kind string, mutate func(*eventsub.Event)) eventsub.Event {
+	ev := eventsub.Event{Type: "channel.chat.notification", NoticeType: kind,
+		UserID: "7", UserLogin: "viewer", UserName: "Viewer"}
+	if mutate != nil {
+		mutate(&ev)
+	}
+	return ev
+}
+
+// TestSubNotices: subs, resubs and gifts arrive as chat notices on the bot's
+// own login. Each is announced once and recorded for the sub multiplier.
+func TestSubNotices(t *testing.T) {
+	b, st, _ := pipelineBot(t, func(c *config.Config) {
+		c.Events = config.EventsConfig{Enabled: true,
+			SubMessage: "sub {user}", ResubMessage: "resub {user} {months}", GiftSubMessage: "gift {user} {count}"}
+	})
+
+	b.HandleEvent(notice("sub", nil))
+	if got := nextLine(t, b); got != "sub Viewer" {
+		t.Fatalf("sub line = %q", got)
+	}
+	if !st.Get("7", "").IsSub {
+		t.Fatal("a new subscriber was not recorded")
+	}
+
+	b.HandleEvent(notice("resub", func(e *eventsub.Event) { e.CumulativeMonths = 14 }))
+	if got := nextLine(t, b); got != "resub Viewer 14" {
+		t.Fatalf("resub line = %q", got)
+	}
+
+	// A batch of five: one line for the gifter, none per recipient.
+	b.HandleEvent(notice("community_sub_gift", func(e *eventsub.Event) { e.Total = 5 }))
+	if got := nextLine(t, b); got != "gift Viewer 5" {
+		t.Fatalf("community gift line = %q", got)
+	}
+	b.HandleEvent(notice("sub_gift", func(e *eventsub.Event) {
+		e.RecipientID, e.RecipientLogin, e.CommunityGiftID = "20", "lucky", "cg1"
+	}))
+	noLine(t, b)
+	if !st.Get("20", "").IsSub {
+		t.Fatal("a gift recipient was not recorded as a subscriber")
+	}
+
+	// A gift to one chosen viewer has no batch, so it is announced itself.
+	b.HandleEvent(notice("sub_gift", func(e *eventsub.Event) { e.RecipientID, e.RecipientLogin = "21", "friend" }))
+	if got := nextLine(t, b); got != "gift Viewer 1" {
+		t.Fatalf("single gift line = %q", got)
+	}
+
+	b.HandleEvent(notice("community_sub_gift", func(e *eventsub.Event) {
+		e.UserID, e.UserLogin, e.UserName, e.Anonymous, e.Total = "", "", "", true, 3
+	}))
+	if got := nextLine(t, b); got != "gift an anonymous gifter 3" {
+		t.Fatalf("anonymous gift line = %q", got)
+	}
+
+	// Another channel's notices during a shared chat, and unrelated ones.
+	for _, kind := range []string{"shared_chat_sub", "shared_chat_community_sub_gift", "announcement", "raid"} {
+		b.HandleEvent(notice(kind, func(e *eventsub.Event) { e.UserID, e.UserLogin = "30", "stranger" }))
+	}
+	noLine(t, b)
+	if st.Get("30", "").IsSub {
+		t.Fatal("a notice from another channel made someone a subscriber here")
+	}
+}
+
+// TestSubStatusFollowsChatBadge: once a subscriber chats without the badge,
+// they stop earning the multiplier.
+func TestSubStatusFollowsChatBadge(t *testing.T) {
+	b, st, _ := pipelineBot(t, nil)
+	b.HandleEvent(notice("sub", nil))
+	b.HandleEvent(chatEvent("7", "viewer", "hi", map[string]int{"subscriber": 3}))
+	if !st.Get("7", "").IsSub {
+		t.Fatal("subscriber badge should keep the status")
+	}
+	b.HandleEvent(chatEvent("7", "viewer", "hi again", map[string]int{"founder": 0}))
+	if !st.Get("7", "").IsSub {
+		t.Fatal("a founder is a subscriber")
+	}
+	b.HandleEvent(chatEvent("7", "viewer", "sub ran out", nil))
+	if st.Get("7", "").IsSub {
+		t.Fatal("chatting without a sub badge should end the status")
+	}
+}
+
 func follow(id, login string) eventsub.Event {
 	return eventsub.Event{Type: "channel.follow", UserID: id, UserLogin: login, UserName: login}
 }

@@ -103,20 +103,19 @@ type EventsConfig struct {
 	RaidMessage    string `toml:"raid_message"`
 }
 
-// AuthConfig configures the device-code login for a Public Twitch app.
+// AuthConfig configures the device-code login for a Public Twitch app. The bot
+// chats as whichever account approved `lightspeed --auth`.
 type AuthConfig struct {
-	ClientID  string   `toml:"client_id"`
-	Scopes    []string `toml:"scopes"`
-	TokenPath string   `toml:"token_path"`
-	// BroadcasterTokenPath holds the optional channel-owner token for
-	// subscriber events and the stimulus reward (`lightspeed --auth-broadcaster`).
+	ClientID  string `toml:"client_id"`
+	TokenPath string `toml:"token_path"`
+	// BroadcasterTokenPath holds the channel owner's token, which only the
+	// stimulus reward needs (`lightspeed --auth-broadcaster`).
 	BroadcasterTokenPath string `toml:"broadcaster_token_path"`
 }
 
-// TwitchConfig holds the bot's identity and channel.
+// TwitchConfig names the channel the bot runs in.
 type TwitchConfig struct {
-	Username string `toml:"username"` // the bot account's login
-	Channel  string `toml:"channel"`
+	Channel string `toml:"channel"`
 	// IgnoreSharedChat skips moderation and commands during a shared-chat
 	// session; your own viewers still earn watch time.
 	IgnoreSharedChat bool `toml:"ignore_shared_chat"`
@@ -381,7 +380,6 @@ func (c *Config) applyDefaults() {
 // strips control characters from chat text (they could inject extra lines),
 // and fills blank messages with defaults.
 func (c *Config) Normalize() {
-	c.Twitch.Username = strings.ToLower(strings.TrimSpace(c.Twitch.Username))
 	c.Twitch.Channel = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(c.Twitch.Channel, "#")))
 	c.Auth.ClientID = strings.TrimSpace(c.Auth.ClientID)
 	if c.Commands.Prefix == "" {
@@ -504,9 +502,6 @@ func startsWithCommandSigil(s string) bool {
 
 // Validate checks the config for consistency. Run Normalize first.
 func (c *Config) Validate() error {
-	if c.Twitch.Username == "" {
-		return fmt.Errorf("twitch.username is required")
-	}
 	if c.Twitch.Channel == "" {
 		return fmt.Errorf("twitch.channel is required")
 	}

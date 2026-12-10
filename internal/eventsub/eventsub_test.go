@@ -5,18 +5,62 @@ import (
 	"testing"
 )
 
-func TestDispatchParsesSubscribe(t *testing.T) {
+func TestDispatchParsesFollow(t *testing.T) {
 	var got Event
 	c := New("", nil, nil, func(ev Event) { got = ev })
 
 	payload := json.RawMessage(`{
-		"subscription": {"type": "channel.subscribe"},
+		"subscription": {"type": "channel.follow"},
 		"event": {"user_id": "123", "user_login": "viewer", "user_name": "Viewer"}
 	}`)
-	c.dispatch("channel.subscribe", payload)
+	c.dispatch("channel.follow", payload)
 
-	if got.Type != "channel.subscribe" || got.UserID != "123" || got.UserLogin != "viewer" {
+	if got.Type != "channel.follow" || got.UserID != "123" || got.UserLogin != "viewer" {
 		t.Fatalf("unexpected event: %+v", got)
+	}
+}
+
+// TestDispatchParsesChatNotices reads the sub, resub and gift notices Twitch
+// posts in chat. Only the object named by notice_type is set; the rest are
+// null.
+func TestDispatchParsesChatNotices(t *testing.T) {
+	var got Event
+	c := New("", nil, nil, func(ev Event) { got = ev })
+	notice := func(fields string) {
+		t.Helper()
+		got = Event{}
+		c.dispatch("channel.chat.notification", json.RawMessage(`{"event": {
+			"broadcaster_user_id": "100", "message_id": "n1", "message": {"text": ""},
+			"sub": null, "resub": null, "sub_gift": null, "community_sub_gift": null, `+fields+`}}`))
+	}
+
+	notice(`"chatter_user_id": "7", "chatter_user_login": "viewer", "chatter_user_name": "Viewer",
+		"chatter_is_anonymous": false, "notice_type": "resub",
+		"resub": {"cumulative_months": 14, "duration_months": 1, "sub_tier": "1000", "is_gift": false}`)
+	if got.NoticeType != "resub" || got.UserID != "7" || got.UserName != "Viewer" || got.CumulativeMonths != 14 || got.Anonymous {
+		t.Fatalf("resub notice: %+v", got)
+	}
+
+	notice(`"chatter_user_id": "8", "chatter_user_login": "gifter", "chatter_user_name": "Gifter",
+		"chatter_is_anonymous": false, "notice_type": "sub_gift",
+		"sub_gift": {"recipient_user_id": "9", "recipient_user_login": "lucky", "recipient_user_name": "Lucky",
+			"community_gift_id": "cg1", "sub_tier": "1000", "duration_months": 1}`)
+	if got.NoticeType != "sub_gift" || got.RecipientID != "9" || got.RecipientLogin != "lucky" || got.CommunityGiftID != "cg1" {
+		t.Fatalf("sub_gift notice: %+v", got)
+	}
+
+	notice(`"chatter_user_id": null, "chatter_user_login": null, "chatter_user_name": null,
+		"chatter_is_anonymous": true, "notice_type": "community_sub_gift",
+		"community_sub_gift": {"id": "cg1", "total": 5, "sub_tier": "1000", "cumulative_total": null}`)
+	if got.NoticeType != "community_sub_gift" || got.Total != 5 || !got.Anonymous || got.UserID != "" {
+		t.Fatalf("community_sub_gift notice: %+v", got)
+	}
+
+	notice(`"chatter_user_id": "8", "chatter_user_login": "gifter", "chatter_user_name": "Gifter",
+		"notice_type": "sub_gift",
+		"sub_gift": {"recipient_user_id": "9", "recipient_user_login": "lucky", "community_gift_id": null}`)
+	if got.CommunityGiftID != "" || got.RecipientID != "9" {
+		t.Fatalf("a gift to one chosen viewer: %+v", got)
 	}
 }
 
