@@ -3,6 +3,7 @@ package webui
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -264,16 +265,33 @@ func TestSaveKeepsEventAnnouncements(t *testing.T) {
 	}
 }
 
+// TestRefusesNonLoopbackListen: an address other machines could reach is
+// refused from the address alone, before any socket is opened.
 func TestRefusesNonLoopbackListen(t *testing.T) {
-	if ln, err := listenLoopback("0.0.0.0:0"); err == nil {
+	for _, addr := range []string{"0.0.0.0:8077", ":8077", "[::]:8077", "192.168.1.20:8077", "example.com:8077", "localhost.example.com:8077"} {
+		if err := checkLoopbackAddr(addr); !errors.Is(err, errNotLoopback) {
+			t.Errorf("checkLoopbackAddr(%q) = %v, want errNotLoopback", addr, err)
+		}
+		if ln, err := listenLoopback(addr); err == nil {
+			ln.Close()
+			t.Errorf("listening on %s was allowed", addr)
+		}
+	}
+	if err := checkLoopbackAddr("127.0.0.1"); err == nil {
+		t.Error("an address without a port was accepted")
+	}
+	for _, addr := range []string{"127.0.0.1:8077", "127.0.0.2:0", "[::1]:8077", "localhost:8077"} {
+		if err := checkLoopbackAddr(addr); err != nil {
+			t.Errorf("checkLoopbackAddr(%q) = %v, want it allowed", addr, err)
+		}
+	}
+	for _, addr := range []string{"127.0.0.1:0", "localhost:0"} {
+		ln, err := listenLoopback(addr)
+		if err != nil {
+			t.Fatalf("loopback listen on %s refused: %v", addr, err)
+		}
 		ln.Close()
-		t.Fatal("listening on all interfaces was allowed")
 	}
-	ln, err := listenLoopback("127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("loopback listen refused: %v", err)
-	}
-	ln.Close()
 }
 
 func TestRejectsNonLoopbackPeers(t *testing.T) {

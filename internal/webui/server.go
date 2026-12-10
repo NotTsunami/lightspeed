@@ -75,15 +75,38 @@ func localOnly(next http.Handler) http.Handler {
 	})
 }
 
-// listenLoopback listens on addr, refusing non-loopback addresses.
+// errNotLoopback is returned for an address other machines could reach.
+var errNotLoopback = errors.New("the config UI must listen on a loopback address such as 127.0.0.1")
+
+// checkLoopbackAddr reports whether addr names a loopback host: a loopback IP
+// or "localhost". A missing host means every interface, so it is refused.
+func checkLoopbackAddr(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return errNotLoopback
+	}
+	return nil
+}
+
+// listenLoopback listens on addr, refusing non-loopback addresses. The address
+// is checked before listening: binding to any other, even for the moment it
+// takes to check and close, exposes the port and makes Windows Firewall ask
+// about the program.
 func listenLoopback(addr string) (net.Listener, error) {
+	if err := checkLoopbackAddr(addr); err != nil {
+		return nil, fmt.Errorf("refusing to serve the config UI on %s: %w", addr, err)
+	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("listen %s: %w", addr, err)
 	}
+	// "localhost" is resolved by the system, so check what was actually bound.
 	if tcp, ok := ln.Addr().(*net.TCPAddr); !ok || !tcp.IP.IsLoopback() {
 		ln.Close()
-		return nil, fmt.Errorf("refusing to serve the config UI on %s: it must listen on a loopback address such as 127.0.0.1", ln.Addr())
+		return nil, fmt.Errorf("refusing to serve the config UI on %s: %w", ln.Addr(), errNotLoopback)
 	}
 	return ln, nil
 }
