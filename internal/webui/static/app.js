@@ -265,13 +265,20 @@ function collect() {
 
 async function load() {
   setStatus("Loading…", "muted");
+  // Nothing may be saved until the config on disk has loaded: saving an empty
+  // form would replace it.
+  saveBtn.disabled = true;
   try {
     const [res, cmdRes] = await Promise.all([fetch("/api/config"), fetch("/api/commands")]);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error || `HTTP ${res.status}`);
+    }
     if (!cmdRes.ok) throw new Error(`HTTP ${cmdRes.status} loading commands`);
     BUILTIN_COMMANDS = await cmdRes.json();
     const cfg = await res.json();
     populate(cfg);
+    saveBtn.disabled = false;
     setStatus("Loaded current configuration.", "muted");
   } catch (err) {
     setStatus("Failed to load config: " + err.message, "err");

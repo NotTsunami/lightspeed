@@ -238,7 +238,7 @@ func TestCrossOriginPostRejected(t *testing.T) {
 func TestSaveKeepsEventAnnouncements(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.toml")
-	existing := config.LoadOrDefault(path)
+	existing, _ := config.LoadForEdit(path)
 	existing.Twitch.Channel, existing.Auth.ClientID = "chan", "abc"
 	existing.Events.Enabled = true
 	existing.Events.RaidMessage = "custom raid line {user}"
@@ -299,7 +299,7 @@ func TestRejectsNonLoopbackPeers(t *testing.T) {
 // the sections the page has no form for survive.
 func TestConcurrentSavesKeepDiskOnlySections(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
-	seed := config.LoadOrDefault(path)
+	seed, _ := config.LoadForEdit(path)
 	seed.Twitch.Channel, seed.Auth.ClientID = "chan", "cid"
 	seed.Stimulus.RewardTitle = "Custom title"
 	seed.Timers = []config.TimerConfig{{Name: "t", IntervalSeconds: 60, Message: "hi"}}
@@ -356,5 +356,65 @@ func TestRoutes(t *testing.T) {
 				t.Errorf("%s %s: Allow = %q, want GET and POST", c.method, c.path, allow)
 			}
 		}
+	}
+}
+
+// TestSaveKeepsWhatThePageDoesNotSend: a field with no form input, such as
+// the broadcaster token path, keeps its value from disk across a save.
+func TestSaveKeepsWhatThePageDoesNotSend(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	seed, _ := config.LoadForEdit(path)
+	seed.Twitch.Channel, seed.Auth.ClientID = "chan", "cid"
+	seed.Auth.BroadcasterTokenPath = "secure/owner.json"
+	seed.Loyalty.BlockedUsers = []string{"somebot"}
+	if err := config.Save(path, seed); err != nil {
+		t.Fatal(err)
+	}
+
+	// The page sends what it has inputs for; here, a changed prefix and a
+	// cleared blocked-users list.
+	if code := postConfig(t, NewServer(path), `{"Commands":{"Prefix":"?"},"Loyalty":{"BlockedUsers":[]}}`); code != http.StatusOK {
+		t.Fatalf("save status %d", code)
+	}
+	saved, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Auth.BroadcasterTokenPath != "secure/owner.json" {
+		t.Errorf("broadcaster token path = %q, want it kept", saved.Auth.BroadcasterTokenPath)
+	}
+	if saved.Commands.Prefix != "?" || len(saved.Loyalty.BlockedUsers) != 0 {
+		t.Errorf("posted fields not applied: prefix %q, blocked %v", saved.Commands.Prefix, saved.Loyalty.BlockedUsers)
+	}
+	if saved.Twitch.Channel != "chan" || saved.Auth.ClientID != "cid" {
+		t.Errorf("unsent fields changed: %+v %+v", saved.Twitch, saved.Auth)
+	}
+}
+
+// TestBrokenConfigIsNotOverwritten: a config with a syntax error is reported,
+// on load and on save, and left exactly as it was. Saving defaults over it
+// would lose the timers and messages below the error.
+func TestBrokenConfigIsNotOverwritten(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	broken := "[twitch]\nchannel = 'chan\n[[timers]]\nname = 'socials'\ninterval_seconds = 600\nmessage = 'follow me'\n"
+	if err := os.WriteFile(path, []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(path)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+	req.Host, req.RemoteAddr = "127.0.0.1", "127.0.0.1:50000"
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "text editor") {
+		t.Fatalf("load of a broken config: status %d body %s", rec.Code, rec.Body.String())
+	}
+
+	body := `{"Twitch":{"Channel":"chan"},"Auth":{"ClientID":"cid"},"Commands":{"Prefix":"!"}}`
+	if code := postConfig(t, s, body); code != http.StatusUnprocessableEntity {
+		t.Fatalf("save over a broken config: status %d, want 422", code)
+	}
+	if got, _ := os.ReadFile(path); string(got) != broken {
+		t.Fatalf("the broken config was modified:\n%s", got)
 	}
 }

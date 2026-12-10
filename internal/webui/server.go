@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -25,7 +26,8 @@ var staticFS embed.FS
 // Server serves the config page and its API.
 type Server struct {
 	configPath string
-	// mu serializes saves: each reads the file, merges, and writes it back.
+	// mu serializes saves: each reads the file, applies the form, and writes it
+	// back.
 	mu sync.Mutex
 }
 
@@ -112,33 +114,51 @@ func (s *Server) Run(ctx context.Context, addr string, onReady func(url string))
 	return nil
 }
 
-// getConfig returns the on-disk config, which holds no secrets.
+// getConfig returns the on-disk config, which holds no secrets. A file that
+// doesn't parse is an error, not a page of defaults to save over it.
 func (s *Server) getConfig(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, config.LoadOrDefault(s.configPath))
+	c, err := config.LoadForEdit(s.configPath)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
 }
 
-// saveConfig validates and writes a posted config. Sections the page has no
-// form for are kept from disk.
+// maxConfigBytes bounds a posted config.
+const maxConfigBytes = 1 << 20
+
+// saveConfig applies a posted config to the one on disk, validates the result
+// and writes it. The post replaces only the fields it names, so settings the
+// page has no form for (timers, event messages, the stimulus) are kept.
 func (s *Server) saveConfig(w http.ResponseWriter, r *http.Request) {
-	var c config.Config
-	if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxConfigBytes))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "could not read the request: "+err.Error())
 		return
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	existing := config.LoadOrDefault(s.configPath)
-	c.Timers = existing.Timers
-	c.Events = existing.Events
-	c.Stimulus = existing.Stimulus
-
-	c.Normalize()
-	if err := c.Validate(); err != nil {
+	c, err := config.LoadForEdit(s.configPath)
+	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	if err := config.Save(s.configPath, &c); err != nil {
+	// Decoding over the loaded config replaces what the post names and leaves
+	// the rest: a list it sends replaces the old one, even when empty.
+	posted := *c
+	if err := json.Unmarshal(body, &posted); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+
+	posted.Normalize()
+	if err := posted.Validate(); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	if err := config.Save(s.configPath, &posted); err != nil {
 		writeError(w, http.StatusInternalServerError, "save failed: "+err.Error())
 		return
 	}

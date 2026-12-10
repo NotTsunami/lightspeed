@@ -2,6 +2,8 @@
 package config
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -9,6 +11,8 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/NotTsunami/lightspeed/internal/fsutil"
 )
 
 // Config is the full runtime configuration.
@@ -597,21 +601,24 @@ func (c *Config) Validate() error {
 	return nil
 }
 
-// LoadOrDefault returns the config as written on disk, without normalizing,
-// or the defaults when the file is missing or unreadable.
-func LoadOrDefault(path string) *Config {
+// LoadForEdit returns the config as written on disk, without normalizing, for
+// the config editor. A missing file yields the defaults. A file that doesn't
+// parse is an error: editing defaults in its place would overwrite it.
+func LoadForEdit(path string) (*Config, error) {
 	var c Config
 	c.applyDefaults()
-	_, _ = toml.DecodeFile(path, &c)
-	return &c
+	if _, err := toml.DecodeFile(path, &c); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%s could not be read; fix it in a text editor first: %w", path, err)
+	}
+	return &c, nil
 }
 
-// Save writes the config as TOML. Mode 0600 applies on Unix; Windows ignores it.
+// Save writes the config as TOML, replacing the file atomically. Mode 0600
+// applies on Unix; Windows ignores it.
 func Save(path string, c *Config) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
+	var buf bytes.Buffer
+	if err := toml.NewEncoder(&buf).Encode(c); err != nil {
 		return err
 	}
-	defer f.Close()
-	return toml.NewEncoder(f).Encode(c)
+	return fsutil.WriteFile(path, buf.Bytes(), 0o600)
 }

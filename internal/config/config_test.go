@@ -334,6 +334,22 @@ func TestLoyaltyIntervalValidation(t *testing.T) {
 	}
 }
 
+// TestLoadForEdit: a missing file gives defaults, a broken one is an error.
+func TestLoadForEdit(t *testing.T) {
+	dir := t.TempDir()
+	c, err := LoadForEdit(filepath.Join(dir, "missing.toml"))
+	if err != nil || c.Commands.Prefix != "!" {
+		t.Fatalf("missing file: %+v, %v", c, err)
+	}
+	broken := filepath.Join(dir, "broken.toml")
+	if err := os.WriteFile(broken, []byte("[twitch]\nchannel = 'unterminated\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadForEdit(broken); err == nil {
+		t.Fatal("a config that does not parse must be an error")
+	}
+}
+
 // TestSaveRoundTrip: a saved config loads back, and old keys the bot no longer
 // has (twitch.username, auth.scopes) are ignored rather than rejected.
 func TestSaveRoundTrip(t *testing.T) {
