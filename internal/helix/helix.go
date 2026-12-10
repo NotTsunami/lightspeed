@@ -97,9 +97,24 @@ func retryDelay(reset string, now time.Time) time.Duration {
 	return min(max(time.Unix(sec, 0).Sub(now), minWait), maxWait)
 }
 
+// APIError is a Helix response with an unexpected status.
+type APIError struct {
+	Path   string
+	Status int
+	Body   string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("helix %s: %d %s", e.Path, e.Status, e.Body)
+}
+
+// HTTPStatus lets callers tell a refusal (4xx) from an outage without
+// importing this package.
+func (e *APIError) HTTPStatus() int { return e.Status }
+
 func apiError(resp *http.Response) error {
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-	return fmt.Errorf("helix %s: %d %s", resp.Request.URL.Path, resp.StatusCode, bytes.TrimSpace(b))
+	return &APIError{Path: resp.Request.URL.Path, Status: resp.StatusCode, Body: string(bytes.TrimSpace(b))}
 }
 
 // call sends a request, requires status want, and decodes the JSON reply into

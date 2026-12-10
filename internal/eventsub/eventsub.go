@@ -1,6 +1,6 @@
 // Package eventsub is a Twitch EventSub WebSocket client: it subscribes on
-// connect, dispatches notifications, and handles keepalives, reconnects, and
-// drops.
+// connect (retrying when Twitch's API is failing), dispatches notifications,
+// and handles keepalives, reconnects, and drops.
 package eventsub
 
 import (
@@ -130,7 +130,7 @@ func (c *Client) Run(ctx context.Context) error {
 			url, prev, backoff = res.reconnectURL, res.handoff, minBackoff
 			continue
 		}
-		if res.welcomed {
+		if res.healthy {
 			backoff = minBackoff
 		}
 		c.log.Warnw("disconnected; will retry", "err", res.err, "retry_in", backoff)
@@ -167,7 +167,7 @@ type sessionPayload struct {
 type sessionResult struct {
 	reconnectURL string          // set when Twitch asked us to move
 	handoff      *websocket.Conn // the old connection, still draining
-	welcomed     bool
+	healthy      bool            // welcomed, with its subscriptions in place
 	err          error
 }
 
@@ -199,6 +199,7 @@ func (c *Client) session(ctx context.Context, url string, prev *websocket.Conn) 
 
 	// The welcome sets the real keepalive.
 	keepalive := 30 * time.Second
+	welcomed := false
 
 	for {
 		readCtx, cancelRead := context.WithTimeout(ctx, keepalive+10*time.Second)
@@ -225,18 +226,24 @@ func (c *Client) session(ctx context.Context, url string, prev *websocket.Conn) 
 			if sp.Session.KeepaliveTimeoutSeconds > 0 {
 				keepalive = time.Duration(sp.Session.KeepaliveTimeoutSeconds) * time.Second
 			}
-			if res.welcomed {
+			if welcomed {
 				continue
 			}
-			res.welcomed = true
+			welcomed = true
 			if prev != nil {
 				prev.CloseNow()
 				prev = nil
 				c.log.Infow("reconnected", "session_id", sp.Session.ID)
 			} else {
 				c.log.Infow("connected", "session_id", sp.Session.ID)
-				c.registerSubs(ctx, sp.Session.ID)
+				// A session missing a subscription would look fine while staying
+				// deaf to those events, so it is dropped and started over instead.
+				if err := c.registerSubs(ctx, sp.Session.ID); err != nil {
+					res.err = err
+					return res
+				}
 			}
+			res.healthy = true
 
 		case "session_keepalive":
 
@@ -288,7 +295,14 @@ func (c *Client) handleFrame(env envelope) {
 		c.dispatch(env.Metadata.SubscriptionType, env.Payload)
 
 	case "revocation":
-		c.log.Warnw("subscription revoked by Twitch", "type", env.Metadata.SubscriptionType)
+		var p struct {
+			Subscription struct {
+				Status string `json:"status"`
+			} `json:"subscription"`
+		}
+		_ = json.Unmarshal(env.Payload, &p)
+		c.log.Errorw("subscription revoked by Twitch; its events will be missing until the bot restarts",
+			"type", env.Metadata.SubscriptionType, "reason", p.Subscription.Status)
 
 	case "session_keepalive", "session_welcome", "session_reconnect":
 
@@ -361,23 +375,75 @@ func (d *dedupe) firstSeen(id string, now time.Time) bool {
 	return true
 }
 
-func (c *Client) registerSubs(ctx context.Context, sessionID string) {
-	ok := make([]string, 0, len(c.specs))
-	for _, s := range c.specs {
-		subCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		err := c.subscriber.Subscribe(subCtx, s.Type, s.Version, s.Condition, sessionID)
-		cancel()
-		if err != nil {
-			c.log.Errorw("could not subscribe", "type", s.Type, "err", err)
-			continue
+// A subscription that fails because Twitch's API is failing is tried
+// subscribeAttempts times, subscribeRetryWait longer apart each time.
+const subscribeAttempts = 3
+
+var subscribeRetryWait = time.Second
+
+// registerSubs creates the session's subscriptions. One Twitch refuses (a
+// missing scope, or the bot not being a moderator) is logged and skipped: a
+// retry cannot fix it. One that fails any other way is retried, and if it still
+// fails the error is returned so the session starts over.
+func (c *Client) registerSubs(ctx context.Context, sessionID string) error {
+	var done []string
+	pending := c.specs
+	for attempt := 1; len(pending) > 0; attempt++ {
+		var failed []SubSpec
+		var lastErr error
+		for _, s := range pending {
+			subCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			err := c.subscriber.Subscribe(subCtx, s.Type, s.Version, s.Condition, sessionID)
+			cancel()
+			switch {
+			case err == nil:
+				done = append(done, s.Type)
+			case refused(err):
+				c.log.Errorw("Twitch refused a subscription; its events will be missing (check the login's permissions and that the bot is a moderator)",
+					"type", s.Type, "err", err)
+			default:
+				failed, lastErr = append(failed, s), err
+			}
 		}
-		ok = append(ok, s.Type)
+		if len(failed) == 0 {
+			break
+		}
+		if attempt == subscribeAttempts {
+			return fmt.Errorf("could not subscribe to %s: %w", specTypes(failed), lastErr)
+		}
+		c.log.Warnw("could not subscribe; retrying", "events", specTypes(failed), "err", lastErr)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(attempt) * subscribeRetryWait):
+		}
+		pending = failed
 	}
-	if len(ok) > 0 {
-		c.log.Infow("subscribed", "events", strings.Join(ok, ","))
+	if len(done) > 0 {
+		c.log.Infow("subscribed", "events", strings.Join(done, ","))
 	} else if len(c.specs) > 0 {
 		c.log.Errorw("no subscriptions succeeded; Twitch will close this session and it will be retried")
 	}
+	return nil
+}
+
+// refused reports whether a subscribe error is Twitch saying no (a 4xx other
+// than a rate limit), as opposed to the request or Twitch's API failing.
+func refused(err error) bool {
+	var withStatus interface{ HTTPStatus() int }
+	if !errors.As(err, &withStatus) {
+		return false
+	}
+	status := withStatus.HTTPStatus()
+	return status >= 400 && status < 500 && status != 429
+}
+
+func specTypes(specs []SubSpec) string {
+	types := make([]string, len(specs))
+	for i, s := range specs {
+		types[i] = s.Type
+	}
+	return strings.Join(types, ",")
 }
 
 // eventEnvelope is the union of the notification payloads we subscribe to.

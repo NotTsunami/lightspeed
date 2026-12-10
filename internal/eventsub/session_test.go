@@ -2,28 +2,156 @@ package eventsub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 )
 
-// fakeSubscriber records Subscribe calls.
+// fakeSubscriber records Subscribe calls. fail, when set, decides each call's
+// result from the subscription type and how many times it has been tried.
 type fakeSubscriber struct {
 	mu       sync.Mutex
 	sessions []string
+	tries    map[string]int
+	fail     func(subType string, try int) error
 }
 
-func (f *fakeSubscriber) Subscribe(_ context.Context, _, _ string, _ map[string]string, sessionID string) error {
+func (f *fakeSubscriber) Subscribe(_ context.Context, subType, _ string, _ map[string]string, sessionID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sessions = append(f.sessions, sessionID)
+	if f.tries == nil {
+		f.tries = make(map[string]int)
+	}
+	f.tries[subType]++
+	if f.fail != nil {
+		return f.fail(subType, f.tries[subType])
+	}
 	return nil
+}
+
+func (f *fakeSubscriber) triesOf(subType string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.tries[subType]
+}
+
+// statusErr is an API error carrying an HTTP status, like helix.APIError.
+type statusErr int
+
+func (e statusErr) Error() string   { return fmt.Sprintf("status %d", int(e)) }
+func (e statusErr) HTTPStatus() int { return int(e) }
+
+var testSpecs = []SubSpec{{Type: "channel.chat.message", Version: "1"}, {Type: "channel.follow", Version: "2"}}
+
+func fastSubscribeRetries(t *testing.T) {
+	t.Helper()
+	old := subscribeRetryWait
+	subscribeRetryWait = time.Millisecond
+	t.Cleanup(func() { subscribeRetryWait = old })
+}
+
+// TestSubscribeRetriesOutage: a subscription that fails while Twitch's API is
+// down is tried again rather than left missing.
+func TestSubscribeRetriesOutage(t *testing.T) {
+	fastSubscribeRetries(t)
+	sub := &fakeSubscriber{fail: func(subType string, try int) error {
+		if subType == "channel.chat.message" && try < 3 {
+			return statusErr(503)
+		}
+		return nil
+	}}
+	c := New("", sub, testSpecs, func(Event) {})
+	if err := c.registerSubs(context.Background(), "s1"); err != nil {
+		t.Fatalf("registerSubs: %v", err)
+	}
+	if got := sub.triesOf("channel.chat.message"); got != 3 {
+		t.Fatalf("chat subscription tried %d times, want 3", got)
+	}
+	if got := sub.triesOf("channel.follow"); got != 1 {
+		t.Fatalf("the subscription that succeeded was repeated: %d tries", got)
+	}
+}
+
+// TestSubscribeGivesUpOnOutage: when retries don't help, the session is
+// abandoned instead of running without the subscription.
+func TestSubscribeGivesUpOnOutage(t *testing.T) {
+	fastSubscribeRetries(t)
+	sub := &fakeSubscriber{fail: func(subType string, _ int) error {
+		if subType == "channel.chat.message" {
+			return errors.New("connection reset")
+		}
+		return nil
+	}}
+	c := New("", sub, testSpecs, func(Event) {})
+	err := c.registerSubs(context.Background(), "s1")
+	if err == nil || !strings.Contains(err.Error(), "channel.chat.message") {
+		t.Fatalf("err = %v, want the failed subscription named", err)
+	}
+	if got := sub.triesOf("channel.chat.message"); got != subscribeAttempts {
+		t.Fatalf("tried %d times, want %d", got, subscribeAttempts)
+	}
+}
+
+// TestSubscribeRefusalIsNotRetried: a refusal (the bot isn't a moderator, a
+// scope is missing) can't be fixed by retrying and must not take the session
+// down with it.
+func TestSubscribeRefusalIsNotRetried(t *testing.T) {
+	fastSubscribeRetries(t)
+	sub := &fakeSubscriber{fail: func(subType string, _ int) error {
+		if subType == "channel.follow" {
+			return fmt.Errorf("subscribe: %w", statusErr(403))
+		}
+		return nil
+	}}
+	c := New("", sub, testSpecs, func(Event) {})
+	if err := c.registerSubs(context.Background(), "s1"); err != nil {
+		t.Fatalf("a refused subscription failed the session: %v", err)
+	}
+	if got := sub.triesOf("channel.follow"); got != 1 {
+		t.Fatalf("refused subscription tried %d times, want 1", got)
+	}
+}
+
+// TestSessionRestartsWhenSubscribingFails: end to end, a session whose
+// subscriptions can't be created is dropped and a new one is started.
+func TestSessionRestartsWhenSubscribingFails(t *testing.T) {
+	fastSubscribeRetries(t)
+	var conns atomic.Int32
+	srv := wsServer(t, func(ctx context.Context, c *websocket.Conn) {
+		n := conns.Add(1)
+		send(ctx, c, welcome(fmt.Sprintf("s%d", n)))
+		if n > 1 {
+			send(ctx, c, notification("m1", "alice"))
+		}
+	}, nil)
+	sub := &fakeSubscriber{fail: func(_ string, try int) error {
+		if try <= subscribeAttempts {
+			return statusErr(500) // the whole first session
+		}
+		return nil
+	}}
+	col := newCollector()
+	c := New(wsURL(srv), sub, testSpecs[:1], col.handle)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go c.Run(ctx)
+
+	col.waitFor(t, 1)
+	if got := conns.Load(); got != 2 {
+		t.Fatalf("connections = %d, want 2 (the first dropped, the second kept)", got)
+	}
+	if calls := sub.calls(); calls[len(calls)-1] != "s2" {
+		t.Fatalf("last subscribe was for session %q, want s2", calls[len(calls)-1])
+	}
 }
 
 func (f *fakeSubscriber) calls() []string {
