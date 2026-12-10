@@ -1,9 +1,11 @@
 package store
 
 import (
+	"database/sql"
 	"fmt"
 	"math"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -202,35 +204,16 @@ func TestIncrCounter(t *testing.T) {
 	}
 }
 
-func TestGambleLogIsFlushed(t *testing.T) {
-	st := openTemp(t)
-	st.AddPoints("u1", "gambler", 100)
-	if _, ok := st.TryWager("u1", "gambler", 10); !ok {
-		t.Fatal("wager rejected")
-	}
-	st.SettleWager("u1", 10, 20, true)
-	if err := st.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	var n int
-	if err := st.db.QueryRow(`SELECT COUNT(*) FROM gamble_log WHERE user_id = 'u1' AND won = 1 AND delta = 10`).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	if n != 1 {
-		t.Fatalf("gamble_log rows = %d, want 1", n)
-	}
-}
-
 func TestFailedFlushIsRetried(t *testing.T) {
 	st := openTemp(t)
 	st.AddPoints("u1", "keeper", 42)
-	if _, err := st.db.Exec(`DROP TABLE users`); err != nil {
+	if _, err := st.db.Exec(`ALTER TABLE users RENAME TO users_away`); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.Flush(); err == nil {
 		t.Fatal("expected flush to fail with the users table missing")
 	}
-	if _, err := st.db.Exec(schema); err != nil {
+	if _, err := st.db.Exec(`ALTER TABLE users_away RENAME TO users`); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.Flush(); err != nil {
@@ -288,10 +271,16 @@ func TestTrimCapsCacheSize(t *testing.T) {
 	}
 }
 
+// TestGambleStats: the record is kept as running totals and survives a restart.
 func TestGambleStats(t *testing.T) {
-	st := openTemp(t)
+	path := filepath.Join(t.TempDir(), "gamble.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	st.AddPoints("g", "gambler", 1000)
 	play := func(wager, payout int64, won bool) {
+		t.Helper()
 		if _, ok := st.TryWager("g", "gambler", wager); !ok {
 			t.Fatal("wager rejected")
 		}
@@ -302,15 +291,149 @@ func TestGambleStats(t *testing.T) {
 	play(300, 600, true) // +300
 	play(10, 20, true)   // +10
 
-	s, err := st.GambleStats("g")
+	want := GambleStats{Bets: 4, Wins: 3, Net: 360, BiggestWin: 300, BiggestLoss: 50, Streak: 2}
+	if got := st.Get("g", "").Gamble; got != want {
+		t.Fatalf("stats = %+v, want %+v", got, want)
+	}
+	if none := st.Get("nobody", "").Gamble; none != (GambleStats{}) {
+		t.Fatalf("a viewer who never bet has stats %+v", none)
+	}
+
+	play(20, 0, false)
+	play(20, 0, false)
+	want = GambleStats{Bets: 6, Wins: 3, Net: 320, BiggestWin: 300, BiggestLoss: 50, Streak: -2}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st2, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := GambleStats{Bets: 4, Wins: 3, Net: 360, Wagered: 460, BiggestWin: 300, BiggestLoss: 50, Streak: 2}
-	if s != want {
-		t.Fatalf("stats = %+v, want %+v", s, want)
+	defer st2.Close()
+	if got := st2.Get("g", "").Gamble; got != want {
+		t.Fatalf("reloaded stats = %+v, want %+v", got, want)
 	}
-	if none, err := st.GambleStats("nobody"); err != nil || none.Bets != 0 {
-		t.Fatalf("empty stats = %+v, %v", none, err)
+	if u, ok := st2.GetByLogin("gambler"); !ok || u.Gamble != want || u.Points != 1320 {
+		t.Fatalf("GetByLogin = %+v ok=%v, want the same stats and 1320 points", u, ok)
+	}
+}
+
+func schemaVersionOf(t *testing.T, db *sql.DB) int {
+	t.Helper()
+	var v int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// TestNewDatabaseIsVersioned: a fresh database is stamped, and reopening it
+// changes nothing.
+func TestNewDatabaseIsVersioned(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "new.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := schemaVersionOf(t, st.db); v != schemaVersion {
+		t.Fatalf("user_version = %d, want %d", v, schemaVersion)
+	}
+	st.AddPoints("u", "viewer", 5)
+	st.Close()
+	st, err = Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer st.Close()
+	if st.Get("u", "").Points != 5 {
+		t.Fatal("reopening lost data")
+	}
+}
+
+// TestNewerDatabaseIsRefused: an older build must not write to a schema it
+// doesn't know.
+func TestNewerDatabaseIsRefused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "future.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion+1)); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	if _, err := Open(path); err == nil || !strings.Contains(err.Error(), "newer lightspeed") {
+		t.Fatalf("err = %v, want a refusal naming a newer build", err)
+	}
+}
+
+// TestPreReleaseDatabaseIsUpgraded: a database from before schema versions,
+// with bets as gamble_log rows, keeps its balances and gains the totals.
+func TestPreReleaseDatabaseIsUpgraded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+CREATE TABLE users (
+    id            TEXT PRIMARY KEY,
+    login         TEXT NOT NULL,
+    points        INTEGER NOT NULL DEFAULT 0,
+    watch_seconds INTEGER NOT NULL DEFAULT 0,
+    is_sub        INTEGER NOT NULL DEFAULT 0,
+    is_follower   INTEGER NOT NULL DEFAULT 0,
+    last_seen     INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX idx_users_points ON users(points DESC);
+CREATE TABLE gamble_log (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    wager   INTEGER NOT NULL,
+    won     INTEGER NOT NULL,
+    delta   INTEGER NOT NULL,
+    ts      INTEGER NOT NULL
+);
+CREATE TABLE counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL DEFAULT 0);
+INSERT INTO users(id, login, points, watch_seconds, is_sub) VALUES
+    ('1', 'winner', 900, 3600, 1), ('2', 'loser', 40, 60, 0), ('3', 'lurker', 10, 600, 0);
+INSERT INTO counters(name, value) VALUES ('cmd:hugs', 7);
+INSERT INTO gamble_log(user_id, wager, won, delta, ts) VALUES
+    ('1', 100, 1, 100, 1), ('2', 30, 0, -30, 2), ('1', 50, 0, -50, 3),
+    ('1', 300, 1, 300, 4), ('2', 20, 0, -20, 5), ('1', 10, 1, 10, 6);`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("open pre-release database: %v", err)
+	}
+	defer st.Close()
+	if v := schemaVersionOf(t, st.db); v != schemaVersion {
+		t.Fatalf("user_version = %d, want %d", v, schemaVersion)
+	}
+	winner := st.Get("1", "")
+	if winner.Points != 900 || winner.WatchSeconds != 3600 || !winner.IsSub || winner.Login != "winner" {
+		t.Fatalf("winner's existing data changed: %+v", winner)
+	}
+	if want := (GambleStats{Bets: 4, Wins: 3, Net: 360, BiggestWin: 300, BiggestLoss: 50, Streak: 2}); winner.Gamble != want {
+		t.Fatalf("winner stats = %+v, want %+v", winner.Gamble, want)
+	}
+	if want := (GambleStats{Bets: 2, Net: -50, BiggestLoss: 30, Streak: -2}); st.Get("2", "").Gamble != want {
+		t.Fatalf("loser stats = %+v, want %+v", st.Get("2", "").Gamble, want)
+	}
+	if lurker := st.Get("3", ""); lurker.Points != 10 || lurker.Gamble != (GambleStats{}) {
+		t.Fatalf("lurker = %+v, want 10 points and no bets", lurker)
+	}
+	if n, err := st.IncrCounter("cmd:hugs"); err != nil || n != 8 {
+		t.Fatalf("counter = %d, %v; want 8", n, err)
+	}
+	var n int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = 'gamble_log'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("gamble_log still present (%d, %v)", n, err)
+	}
+	if u, ok := st.GetByLogin("loser"); !ok || u.ID != "2" {
+		t.Fatalf("login lookup after upgrade = %+v, %v", u, ok)
 	}
 }

@@ -26,16 +26,26 @@ type User struct {
 	IsSub        bool
 	IsFollower   bool
 	LastSeen     int64 // unix seconds
+	Gamble       GambleStats
+}
+
+// GambleStats is a viewer's gamble record, kept as running totals.
+type GambleStats struct {
+	Bets, Wins  int64
+	Net         int64 // total points won minus lost
+	BiggestWin  int64 // largest net gain from a single bet
+	BiggestLoss int64 // largest stake lost on a single bet
+	// Streak is the current run: positive for wins, negative for losses.
+	Streak int64
 }
 
 // Store is the concurrency-safe data layer.
 type Store struct {
 	db *sql.DB
 
-	mu        sync.Mutex
-	cache     map[string]*cached  // keyed by user ID
-	dirty     map[string]struct{} // user IDs pending flush
-	gambleLog []gambleEntry       // gamble outcomes pending flush
+	mu    sync.Mutex
+	cache map[string]*cached  // keyed by user ID
+	dirty map[string]struct{} // user IDs pending flush
 
 	// flushMu serializes flushes, so two can't commit out of order and leave an
 	// older balance on disk.
@@ -48,45 +58,137 @@ type cached struct {
 	touched time.Time
 }
 
-// gambleEntry is one row bound for gamble_log.
-type gambleEntry struct {
-	userID       string
-	wager, delta int64
-	won          bool
-	ts           int64
-}
+// schemaVersion is the schema this build reads and writes, stored in SQLite's
+// user_version. To change the schema, append a step to migrations.
+const schemaVersion = 1
 
-const schema = `
-CREATE TABLE IF NOT EXISTS users (
-    id            TEXT PRIMARY KEY,
-    login         TEXT NOT NULL,
-    points        INTEGER NOT NULL DEFAULT 0,
-    watch_seconds INTEGER NOT NULL DEFAULT 0,
-    is_sub        INTEGER NOT NULL DEFAULT 0,
-    is_follower   INTEGER NOT NULL DEFAULT 0,
-    last_seen     INTEGER NOT NULL DEFAULT 0
+// schemaV1 is the first released schema.
+const schemaV1 = `
+CREATE TABLE users (
+    id                TEXT PRIMARY KEY,
+    login             TEXT NOT NULL,
+    points            INTEGER NOT NULL DEFAULT 0,
+    watch_seconds     INTEGER NOT NULL DEFAULT 0,
+    is_sub            INTEGER NOT NULL DEFAULT 0,
+    is_follower       INTEGER NOT NULL DEFAULT 0,
+    last_seen         INTEGER NOT NULL DEFAULT 0,
+    gamble_bets       INTEGER NOT NULL DEFAULT 0,
+    gamble_wins       INTEGER NOT NULL DEFAULT 0,
+    gamble_net        INTEGER NOT NULL DEFAULT 0,
+    gamble_best_win   INTEGER NOT NULL DEFAULT 0,
+    gamble_worst_loss INTEGER NOT NULL DEFAULT 0,
+    gamble_streak     INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS idx_users_points ON users(points DESC);
-CREATE INDEX IF NOT EXISTS idx_users_login ON users(login);
+CREATE INDEX idx_users_points ON users(points DESC);
+CREATE INDEX idx_users_login ON users(login);
 
-CREATE TABLE IF NOT EXISTS gamble_log (
-    id      INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id TEXT NOT NULL,
-    wager   INTEGER NOT NULL,
-    won     INTEGER NOT NULL,
-    delta   INTEGER NOT NULL,
-    ts      INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_gamble_user ON gamble_log(user_id, id);
-
-CREATE TABLE IF NOT EXISTS counters (
+CREATE TABLE counters (
     name  TEXT PRIMARY KEY,
     value INTEGER NOT NULL DEFAULT 0
 );
 `
 
-// Open initializes the database (WAL mode) and prepares the schema.
+// userColumns is every users column, in the order scanUser reads them.
+const userColumns = `id, login, points, watch_seconds, is_sub, is_follower, last_seen,
+    gamble_bets, gamble_wins, gamble_net, gamble_best_win, gamble_worst_loss, gamble_streak`
+
+// migrations[v] upgrades a database at schema version v to v+1.
+var migrations = []func(*sql.Tx) error{migrateToV1}
+
+// migrate brings the database up to schemaVersion, one transaction per step.
+func migrate(db *sql.DB) error {
+	var v int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+		return fmt.Errorf("read schema version: %w", err)
+	}
+	if v > schemaVersion {
+		return fmt.Errorf("the database has schema version %d but this build only knows %d; it was written by a newer lightspeed", v, schemaVersion)
+	}
+	for ; v < schemaVersion; v++ {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		if err = migrations[v](tx); err == nil {
+			// PRAGMA takes no bound parameters; v is an int.
+			_, err = tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, v+1))
+		}
+		if err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("upgrade database to schema version %d: %w", v+1, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("upgrade database to schema version %d: %w", v+1, err)
+		}
+		if v > 0 {
+			log().Infow("database upgraded", "schema_version", v+1)
+		}
+	}
+	return nil
+}
+
+// migrateToV1 creates the schema in an empty database. Version 0 is also what
+// pre-release databases carry: there, bets were rows in gamble_log, which are
+// folded into the per-viewer totals.
+func migrateToV1(tx *sql.Tx) error {
+	exists := func(table string) (bool, error) {
+		var n int
+		err := tx.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&n)
+		return n > 0, err
+	}
+	hasUsers, err := exists("users")
+	if err != nil {
+		return err
+	}
+	if !hasUsers {
+		_, err := tx.Exec(schemaV1)
+		return err
+	}
+
+	log().Infow("upgrading a pre-release database")
+	if _, err := tx.Exec(`
+ALTER TABLE users ADD COLUMN gamble_bets       INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN gamble_wins       INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN gamble_net        INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN gamble_best_win   INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN gamble_worst_loss INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN gamble_streak     INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_users_points ON users(points DESC);
+CREATE INDEX IF NOT EXISTS idx_users_login ON users(login);
+CREATE TABLE IF NOT EXISTS counters (
+    name  TEXT PRIMARY KEY,
+    value INTEGER NOT NULL DEFAULT 0
+);`); err != nil {
+		return err
+	}
+	hasLog, err := exists("gamble_log")
+	if err != nil || !hasLog {
+		return err
+	}
+	// The streak is the run of bets since the last one with the other outcome.
+	_, err = tx.Exec(`
+UPDATE users SET (gamble_bets, gamble_wins, gamble_net, gamble_best_win, gamble_worst_loss) = (
+    SELECT COUNT(*), SUM(won), SUM(delta),
+           MAX(0, COALESCE(MAX(CASE WHEN won = 1 THEN delta END), 0)),
+           COALESCE(MAX(CASE WHEN won = 0 THEN wager END), 0)
+    FROM gamble_log WHERE user_id = users.id)
+WHERE id IN (SELECT user_id FROM gamble_log);
+
+UPDATE users SET gamble_streak = (
+    SELECT COUNT(*) * (CASE (SELECT won FROM gamble_log WHERE user_id = users.id ORDER BY id DESC LIMIT 1)
+                       WHEN 1 THEN 1 ELSE -1 END)
+    FROM gamble_log g
+    WHERE g.user_id = users.id
+      AND g.id > COALESCE((SELECT MAX(x.id) FROM gamble_log x
+                           WHERE x.user_id = users.id
+                             AND x.won != (SELECT won FROM gamble_log WHERE user_id = users.id ORDER BY id DESC LIMIT 1)), 0))
+WHERE id IN (SELECT user_id FROM gamble_log);
+
+DROP TABLE gamble_log;`)
+	return err
+}
+
+// Open initializes the database (WAL mode) and creates or upgrades the schema.
 func Open(path string) (*Store, error) {
 	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)", path)
 	db, err := sql.Open("sqlite", dsn)
@@ -96,9 +198,9 @@ func Open(path string) (*Store, error) {
 	// SQLite has one writer; one connection avoids lock contention.
 	db.SetMaxOpenConns(1)
 
-	if _, err := db.Exec(schema); err != nil {
+	if err := migrate(db); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("init schema: %w", err)
+		return nil, err
 	}
 
 	return &Store{
@@ -219,17 +321,25 @@ func (s *Store) CacheSize() int {
 // loadFromDB reads a user row. found is false for a missing row; err is set
 // only for a read failure.
 func (s *Store) loadFromDB(id string) (u User, found bool, err error) {
+	u, err = scanUser(s.db.QueryRow(`SELECT `+userColumns+` FROM users WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, false, nil
+	}
+	return u, err == nil, err
+}
+
+// scanUser reads one row of userColumns.
+func scanUser(row *sql.Row) (User, error) {
+	var u User
 	var isSub, isFollower int
-	row := s.db.QueryRow(`SELECT login, points, watch_seconds, is_sub, is_follower, last_seen FROM users WHERE id = ?`, id)
-	if err := row.Scan(&u.Login, &u.Points, &u.WatchSeconds, &isSub, &isFollower, &u.LastSeen); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return User{}, false, nil
-		}
-		return User{}, false, err
+	g := &u.Gamble
+	if err := row.Scan(&u.ID, &u.Login, &u.Points, &u.WatchSeconds, &isSub, &isFollower, &u.LastSeen,
+		&g.Bets, &g.Wins, &g.Net, &g.BiggestWin, &g.BiggestLoss, &g.Streak); err != nil {
+		return User{}, err
 	}
 	u.IsSub = isSub != 0
 	u.IsFollower = isFollower != 0
-	return u, true, nil
+	return u, nil
 }
 
 // Get returns a copy of a user's state, creating it if absent.
@@ -245,17 +355,13 @@ func (s *Store) GetByLogin(login string) (User, bool) {
 	if err := s.Flush(); err != nil {
 		log().Warnw("flush before login lookup failed", "err", err)
 	}
-	var u User
-	var isSub, isFollower int
-	row := s.db.QueryRow(`SELECT id, login, points, watch_seconds, is_sub, is_follower, last_seen FROM users WHERE login = ? ORDER BY last_seen DESC LIMIT 1`, login)
-	if err := row.Scan(&u.ID, &u.Login, &u.Points, &u.WatchSeconds, &isSub, &isFollower, &u.LastSeen); err != nil {
+	u, err := scanUser(s.db.QueryRow(`SELECT `+userColumns+` FROM users WHERE login = ? ORDER BY last_seen DESC LIMIT 1`, login))
+	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			log().Errorw("login lookup failed", "login", login, "err", err)
 		}
 		return User{}, false
 	}
-	u.IsSub = isSub != 0
-	u.IsFollower = isFollower != 0
 	// The cached row may be newer than the flush.
 	s.mu.Lock()
 	if c, ok := s.cache[u.ID]; ok {
@@ -314,22 +420,26 @@ func (s *Store) TryWager(id, login string, wager int64) (int64, bool) {
 	return u.Points, true
 }
 
-// SettleWager credits winnings (0 on a loss) and logs the outcome.
+// SettleWager credits winnings (0 on a loss), adds the bet to the user's
+// gamble record, and returns the new balance.
 func (s *Store) SettleWager(id string, wager, payout int64, won bool) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u := s.getOrLoadLocked(id, "")
+	g := &u.Gamble
+	g.Bets++
 	if won {
 		u.Points = addSat(u.Points, payout)
+		g.Wins++
+		g.Net = addSat(g.Net, payout-wager)
+		g.BiggestWin = max(g.BiggestWin, payout-wager)
+		g.Streak = max(g.Streak, 0) + 1
+	} else {
+		g.Net = addSat(g.Net, -wager)
+		g.BiggestLoss = max(g.BiggestLoss, wager)
+		g.Streak = min(g.Streak, 0) - 1
 	}
 	s.dirty[id] = struct{}{}
-
-	delta := -wager
-	if won {
-		delta = payout - wager
-	}
-	// Queued for the next flush: this runs on the chat pipeline.
-	s.gambleLog = append(s.gambleLog, gambleEntry{userID: id, wager: wager, delta: delta, won: won, ts: time.Now().Unix()})
 	return u.Points
 }
 
@@ -435,14 +545,14 @@ func (s *Store) Leaderboard(n int) ([]LeaderEntry, error) {
 	return out, rows.Err()
 }
 
-// Flush writes changed users and queued gamble rows in one transaction. On
-// failure the work is re-queued for the next flush.
+// Flush writes changed users in one transaction. On failure they are re-queued
+// for the next flush.
 func (s *Store) Flush() error {
 	s.flushMu.Lock()
 	defer s.flushMu.Unlock()
 
 	s.mu.Lock()
-	if len(s.dirty) == 0 && len(s.gambleLog) == 0 {
+	if len(s.dirty) == 0 {
 		s.mu.Unlock()
 		return nil
 	}
@@ -453,24 +563,21 @@ func (s *Store) Flush() error {
 			pending = append(pending, c.User)
 		}
 	}
-	gambles := s.gambleLog
 	s.dirty = make(map[string]struct{})
-	s.gambleLog = nil
 	s.mu.Unlock()
 
-	if err := s.write(pending, gambles); err != nil {
+	if err := s.write(pending); err != nil {
 		s.mu.Lock()
 		for _, u := range pending {
 			s.dirty[u.ID] = struct{}{}
 		}
-		s.gambleLog = append(gambles, s.gambleLog...)
 		s.mu.Unlock()
 		return err
 	}
 	return nil
 }
 
-func (s *Store) write(users []User, gambles []gambleEntry) (err error) {
+func (s *Store) write(users []User) (err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return fmt.Errorf("begin: %w", err)
@@ -481,39 +588,32 @@ func (s *Store) write(users []User, gambles []gambleEntry) (err error) {
 		}
 	}()
 
-	if len(users) > 0 {
-		stmt, err := tx.Prepare(`
-        INSERT INTO users(id, login, points, watch_seconds, is_sub, is_follower, last_seen)
-        VALUES(?,?,?,?,?,?,?)
+	stmt, err := tx.Prepare(`
+        INSERT INTO users(` + userColumns + `)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET
             login=excluded.login,
             points=excluded.points,
             watch_seconds=excluded.watch_seconds,
             is_sub=excluded.is_sub,
             is_follower=excluded.is_follower,
-            last_seen=excluded.last_seen`)
-		if err != nil {
-			return fmt.Errorf("prepare user upsert: %w", err)
-		}
-		defer stmt.Close()
-		for _, u := range users {
-			if _, err := stmt.Exec(u.ID, u.Login, u.Points, u.WatchSeconds,
-				b2i(u.IsSub), b2i(u.IsFollower), u.LastSeen); err != nil {
-				return fmt.Errorf("save user %s: %w", u.Login, err)
-			}
-		}
+            last_seen=excluded.last_seen,
+            gamble_bets=excluded.gamble_bets,
+            gamble_wins=excluded.gamble_wins,
+            gamble_net=excluded.gamble_net,
+            gamble_best_win=excluded.gamble_best_win,
+            gamble_worst_loss=excluded.gamble_worst_loss,
+            gamble_streak=excluded.gamble_streak`)
+	if err != nil {
+		return fmt.Errorf("prepare user upsert: %w", err)
 	}
-
-	if len(gambles) > 0 {
-		stmt, err := tx.Prepare(`INSERT INTO gamble_log(user_id, wager, won, delta, ts) VALUES (?,?,?,?,?)`)
-		if err != nil {
-			return fmt.Errorf("prepare gamble log: %w", err)
-		}
-		defer stmt.Close()
-		for _, g := range gambles {
-			if _, err := stmt.Exec(g.userID, g.wager, b2i(g.won), g.delta, g.ts); err != nil {
-				return fmt.Errorf("save gamble log: %w", err)
-			}
+	defer stmt.Close()
+	for _, u := range users {
+		g := u.Gamble
+		if _, err := stmt.Exec(u.ID, u.Login, u.Points, u.WatchSeconds,
+			b2i(u.IsSub), b2i(u.IsFollower), u.LastSeen,
+			g.Bets, g.Wins, g.Net, g.BiggestWin, g.BiggestLoss, g.Streak); err != nil {
+			return fmt.Errorf("save user %s: %w", u.Login, err)
 		}
 	}
 
@@ -558,60 +658,4 @@ func b2i(b bool) int {
 		return 1
 	}
 	return 0
-}
-
-// GambleStats summarizes one user's gamble history.
-type GambleStats struct {
-	Bets, Wins  int64
-	Net         int64 // total points won minus lost
-	Wagered     int64
-	BiggestWin  int64 // largest net gain from a single bet
-	BiggestLoss int64 // largest stake lost on a single bet
-	// Streak is the current run: positive for wins, negative for losses.
-	Streak int64
-}
-
-// GambleStats returns userID's gamble record, flushing first.
-func (s *Store) GambleStats(userID string) (GambleStats, error) {
-	if err := s.Flush(); err != nil {
-		log().Warnw("flush before gamble stats failed; recent bets may be missing", "err", err)
-	}
-	var st GambleStats
-	err := s.db.QueryRow(`
-        SELECT COUNT(*),
-               COALESCE(SUM(won), 0),
-               COALESCE(SUM(delta), 0),
-               COALESCE(SUM(wager), 0),
-               COALESCE(MAX(CASE WHEN won = 1 THEN delta END), 0),
-               COALESCE(MAX(CASE WHEN won = 0 THEN wager END), 0)
-        FROM gamble_log WHERE user_id = ?`, userID).
-		Scan(&st.Bets, &st.Wins, &st.Net, &st.Wagered, &st.BiggestWin, &st.BiggestLoss)
-	if err != nil {
-		return GambleStats{}, fmt.Errorf("gamble stats: %w", err)
-	}
-
-	rows, err := s.db.Query(`SELECT won FROM gamble_log WHERE user_id = ? ORDER BY id DESC LIMIT 100`, userID)
-	if err != nil {
-		return GambleStats{}, fmt.Errorf("gamble streak: %w", err)
-	}
-	defer rows.Close()
-	first := -1
-	for rows.Next() {
-		var won int
-		if err := rows.Scan(&won); err != nil {
-			return GambleStats{}, err
-		}
-		if first == -1 {
-			first = won
-		}
-		if won != first {
-			break
-		}
-		if won == 1 {
-			st.Streak++
-		} else {
-			st.Streak--
-		}
-	}
-	return st, rows.Err()
 }

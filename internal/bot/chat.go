@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/NotTsunami/lightspeed/internal/eventsub"
+	"github.com/NotTsunami/lightspeed/internal/store"
 )
 
 // Message is one chat message.
@@ -174,32 +175,29 @@ func (b *Bot) cmdStats(m Message, args []string) {
 		b.reply(m, notAUsername)
 		return
 	}
-	// These hit SQLite, so they run off the chat pipeline.
-	b.dbJobs.Go("stats", func() {
-		id, who := m.User.ID, "your"
-		if target != "" {
-			u, ok := b.store.GetByLogin(target)
-			if !ok {
-				b.reply(m, "I don't know @"+target+" yet. They need to chat first.")
-				return
-			}
-			id, who = u.ID, deping(u.Login)+"'s"
-		}
-		st, err := b.store.GambleStats(id)
-		if err != nil {
-			log().Warnw("could not load gamble stats", "err", err)
-			b.reply(m, "I couldn't load stats right now.")
-			return
-		}
+	cur := b.cfg.Loyalty.CurrencyName
+	if target == "" {
+		// MarkSeen just loaded the caller, so this is a cache hit.
+		st := b.store.Get(m.User.ID, m.User.Name).Gamble
 		if st.Bets == 0 {
-			if target == "" {
-				b.reply(m, "you haven't gambled yet.")
-			} else {
-				b.reply(m, deping(target)+" hasn't gambled yet.")
-			}
+			b.reply(m, "you haven't gambled yet.")
 			return
 		}
-		b.reply(m, who+" gamble record: "+formatGambleStats(st.Bets, st.Wins, st.Net, st.BiggestWin, st.BiggestLoss, st.Streak, b.cfg.Loyalty.CurrencyName))
+		b.reply(m, "your gamble record: "+formatGambleStats(st, cur))
+		return
+	}
+	// GetByLogin hits SQLite, so this runs off the chat pipeline.
+	b.dbJobs.Go("stats", func() {
+		u, ok := b.store.GetByLogin(target)
+		if !ok {
+			b.reply(m, "I don't know @"+target+" yet. They need to chat first.")
+			return
+		}
+		if u.Gamble.Bets == 0 {
+			b.reply(m, deping(u.Login)+" hasn't gambled yet.")
+			return
+		}
+		b.reply(m, deping(u.Login)+"'s gamble record: "+formatGambleStats(u.Gamble, cur))
 	})
 }
 
@@ -250,26 +248,25 @@ func (b *Bot) cmdWatchtime(m Message, args []string) {
 
 func seconds64(n int64) time.Duration { return time.Duration(n) * time.Second }
 
-// formatGambleStats renders a gamble record as one chat line.
-func formatGambleStats(bets, wins, net, bestWin, worstLoss, streak int64, currency string) string {
-	losses := bets - wins
-	pct := wins * 100 / bets
+// formatGambleStats renders a gamble record with at least one bet as one chat
+// line.
+func formatGambleStats(st store.GambleStats, currency string) string {
 	parts := []string{
-		fmt.Sprintf("🎲 %s %s", commafy(bets), pluralWord(bets, "bet")),
-		fmt.Sprintf("%sW–%sL (%d%%)", commafy(wins), commafy(losses), pct),
-		fmt.Sprintf("net %s %s", signed(net), currency),
+		fmt.Sprintf("🎲 %s %s", commafy(st.Bets), pluralWord(st.Bets, "bet")),
+		fmt.Sprintf("%sW–%sL (%d%%)", commafy(st.Wins), commafy(st.Bets-st.Wins), st.Wins*100/st.Bets),
+		fmt.Sprintf("net %s %s", signed(st.Net), currency),
 	}
-	if bestWin > 0 {
-		parts = append(parts, "best win +"+commafy(bestWin))
+	if st.BiggestWin > 0 {
+		parts = append(parts, "best win +"+commafy(st.BiggestWin))
 	}
-	if worstLoss > 0 {
-		parts = append(parts, "worst loss -"+commafy(worstLoss))
+	if st.BiggestLoss > 0 {
+		parts = append(parts, "worst loss -"+commafy(st.BiggestLoss))
 	}
 	switch {
-	case streak >= 2:
-		parts = append(parts, fmt.Sprintf("🔥 %d-win streak", streak))
-	case streak <= -2:
-		parts = append(parts, fmt.Sprintf("🥶 %d-loss streak", -streak))
+	case st.Streak >= 2:
+		parts = append(parts, fmt.Sprintf("🔥 %d-win streak", st.Streak))
+	case st.Streak <= -2:
+		parts = append(parts, fmt.Sprintf("🥶 %d-loss streak", -st.Streak))
 	}
 	return strings.Join(parts, " · ")
 }
