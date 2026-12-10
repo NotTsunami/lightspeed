@@ -76,10 +76,25 @@ func (b *Bot) dispatch(m Message, cmd string, args []string) {
 	bc.run(b, m, args)
 }
 
-// loginArg reads a login from an argument like "@Name".
+// loginArg reads a login from an argument like "@Name". Anything that could
+// not be a Twitch login gives "", so the bot never repeats or looks up
+// arbitrary text a viewer typed.
 func loginArg(arg string) string {
-	return strings.ToLower(strings.TrimPrefix(arg, "@"))
+	login := strings.ToLower(strings.TrimPrefix(arg, "@"))
+	if len(login) == 0 || len(login) > 25 {
+		return ""
+	}
+	for i := 0; i < len(login); i++ {
+		c := login[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') {
+			return ""
+		}
+	}
+	return login
 }
+
+// notAUsername answers an argument loginArg rejected.
+const notAUsername = "that doesn't look like a username."
 
 // cmdGive handles `!give <@user> <amount|N%|all>`. The recipient must have
 // chatted before, so a typo can't send points into the void.
@@ -144,6 +159,10 @@ func (b *Bot) cmdAddPoints(m Message, args []string) {
 	}
 
 	target := loginArg(args[0])
+	if target == "" {
+		b.reply(m, notAUsername)
+		return
+	}
 	if target == "all" {
 		b.addPointsAll(m, amount, cur)
 		return

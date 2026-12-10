@@ -103,6 +103,10 @@ func (b *Bot) cmdShoutout(m Message, args []string) {
 		return
 	}
 	login := loginArg(args[0])
+	if login == "" {
+		b.reply(m, notAUsername)
+		return
+	}
 	b.apiJobs.Go("shoutout", func() { b.shoutout(login, func(text string) { b.reply(m, text) }) })
 }
 
@@ -165,7 +169,11 @@ func (b *Bot) raidShoutout(ev eventsub.Event) {
 
 // cmdStats handles `!stats [@user]`.
 func (b *Bot) cmdStats(m Message, args []string) {
-	target := otherLogin(m, args)
+	target, ok := otherLogin(m, args)
+	if !ok {
+		b.reply(m, notAUsername)
+		return
+	}
 	// These hit SQLite, so they run off the chat pipeline.
 	b.dbJobs.Go("stats", func() {
 		id, who := m.User.ID, "your"
@@ -196,20 +204,25 @@ func (b *Bot) cmdStats(m Message, args []string) {
 }
 
 // otherLogin returns the login an optional "[@user]" names, or "" when it is
-// absent or the caller.
-func otherLogin(m Message, args []string) string {
+// absent or the caller. ok is false when the argument can't be a login.
+func otherLogin(m Message, args []string) (login string, ok bool) {
 	if len(args) == 0 {
-		return ""
+		return "", true
 	}
-	if login := loginArg(args[0]); login != m.User.Name {
-		return login
+	login = loginArg(args[0])
+	if login == m.User.Name {
+		return "", true
 	}
-	return ""
+	return login, login != ""
 }
 
 // cmdWatchtime handles `!watchtime [@user]`.
 func (b *Bot) cmdWatchtime(m Message, args []string) {
-	target := otherLogin(m, args)
+	target, ok := otherLogin(m, args)
+	if !ok {
+		b.reply(m, notAUsername)
+		return
+	}
 	if target == "" {
 		// MarkSeen just loaded the caller, so this is a cache hit.
 		secs := b.store.Get(m.User.ID, m.User.Name).WatchSeconds

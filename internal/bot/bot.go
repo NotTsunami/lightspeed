@@ -527,7 +527,11 @@ func (b *Bot) cmdFollowage(m Message, args []string) {
 	if b.info == nil {
 		return
 	}
-	target := otherLogin(m, args)
+	target, ok := otherLogin(m, args)
+	if !ok {
+		b.reply(m, notAUsername)
+		return
+	}
 	b.apiJobs.Go("followage", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

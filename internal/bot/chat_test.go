@@ -404,3 +404,44 @@ func TestLeadModeratorIsPrivileged(t *testing.T) {
 		t.Fatalf("lead mod addpoints reply = %q", got)
 	}
 }
+
+// TestCommandsDoNotEchoArbitraryText: an argument that can't be a Twitch
+// login is never repeated back into chat by the (modded) bot.
+func TestCommandsDoNotEchoArbitraryText(t *testing.T) {
+	b, st, _ := pipelineBot(t, nil)
+	b.info = fakeInfo{}
+	st.AddPoints("7", "viewer", 100)
+	mod := map[string]int{"moderator": 1}
+	const junk = "https://evil.example/free-bits"
+
+	for _, c := range []struct {
+		text   string
+		badges map[string]int
+	}{
+		{"!watchtime " + junk, nil},
+		{"!stats @" + junk, nil},
+		{"!followage " + junk, nil},
+		{"!give " + junk + " 5", nil},
+		{"!duel " + junk + " 5", nil},
+		{"!watchtime a-very-long-name-that-is-not-a-valid-login-at-all", nil},
+		{"!so " + junk, mod},
+		{"!addpoints " + junk + " 5", mod},
+	} {
+		b.lastCmd = newCooldowns()
+		b.HandleEvent(chatEvent("7", "viewer", c.text, c.badges))
+		got := nextLine(t, b)
+		if strings.Contains(got, "evil") || strings.Contains(got, "very-long") {
+			t.Errorf("%q echoed its argument: %q", c.text, got)
+		}
+	}
+	if p := st.Get("7", "").Points; p != 100 {
+		t.Errorf("balance changed to %d", p)
+	}
+
+	// A real-looking login still works as before.
+	b.lastCmd = newCooldowns()
+	b.HandleEvent(chatEvent("7", "viewer", "!watchtime @Some_One1", nil))
+	if got := nextLine(t, b); !strings.Contains(got, "don't know @some_one1") {
+		t.Errorf("valid login reply = %q", got)
+	}
+}
