@@ -1,6 +1,7 @@
 package filters
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/NotTsunami/lightspeed/internal/config"
@@ -54,7 +55,26 @@ func TestAsciiSpamPreset(t *testing.T) {
 	if !e.Check("<><><><><><><>").Blocked {
 		t.Error("expected ascii art to be blocked")
 	}
-	for _, m := range []string{":)", "hello, world!", "gg wp everyone (nice)"} {
+	// Art drawn with non-ASCII characters, and with no run long enough for
+	// repeated_chars.
+	art := []string{
+		"▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▌ ───▄▄ █▌█──▄▄▄───────────── ███████▌█─█░░░▀▄─────────── ███████▌█─▀▄░░░▄▀▀▄────────",
+		"███▌█─█░░░▀▄─── ███▌█─▀▄░░░▄▀▀▄",
+		"⣿⣿⡇⠀⢸⣿⡇ ⣿⣿⡇⠀⢸⣿⡇ ⠉⠉⠁⠀⠈⠉⠁",
+		"╔═══╗ ║ ■ ║ ╚═══╝",
+	}
+	for _, m := range art {
+		if !e.Check(m).Blocked {
+			t.Errorf("expected %q to be blocked", m)
+		}
+	}
+	allowed := []string{
+		":)", "hello, world!", "gg wp everyone (nice)",
+		"look at this thing ▀▄▀▄",
+		"🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉",
+		"это просто сообщение",
+	}
+	for _, m := range allowed {
 		if e.Check(m).Blocked {
 			t.Errorf("expected %q to be allowed", m)
 		}
@@ -75,13 +95,16 @@ func TestCapsSpamPreset(t *testing.T) {
 
 func TestRepeatedCharsPreset(t *testing.T) {
 	e := presetEngine("repeated_chars")
-	if !e.Check("noooooooooooo way").Blocked {
+	if !e.Check("n" + strings.Repeat("o", maxCharRun) + " way").Blocked {
 		t.Error("expected long letter run to be blocked")
 	}
-	if !e.Check("!!!!!!!!!!!!").Blocked {
+	if !e.Check(strings.Repeat("!", maxCharRun)).Blocked {
 		t.Error("expected long symbol run to be blocked")
 	}
-	for _, m := range []string{"noooo way", "hello", "aaa"} {
+	if !e.Check(strings.Repeat("▀", maxCharRun)).Blocked {
+		t.Error("expected long non-ASCII run to be blocked")
+	}
+	for _, m := range []string{"noooo way", "hello", "aaa", "n" + strings.Repeat("o", maxCharRun-1) + " way"} {
 		if e.Check(m).Blocked {
 			t.Errorf("expected %q to be allowed", m)
 		}

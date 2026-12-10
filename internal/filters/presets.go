@@ -34,8 +34,21 @@ func isAlnum(r rune) bool {
 // asciiSpamMinChars exempts short reactions like ":)".
 const asciiSpamMinChars = 8
 
-// asciiSpam blocks messages that are at least 60% ASCII symbols (ASCII art,
-// emoticon walls).
+// isArtSymbol reports whether r is a character text art is drawn with: ASCII
+// punctuation, box drawing, block elements, geometric shapes (U+2500-25FF) or
+// Braille (U+2800-28FF). Emoji and letters of other scripts are not.
+func isArtSymbol(r rune) bool {
+	switch {
+	case r >= '!' && r <= '~':
+		return !isAlnum(r)
+	case r >= 0x2500 && r <= 0x25FF, r >= 0x2800 && r <= 0x28FF:
+		return true
+	}
+	return false
+}
+
+// asciiSpam blocks messages that are at least 60% art symbols (ASCII art,
+// block and Braille art, emoticon walls).
 func asciiSpam(raw string) (bool, string) {
 	var symbols, considered int
 	for _, r := range raw {
@@ -43,7 +56,7 @@ func asciiSpam(raw string) (bool, string) {
 			continue
 		}
 		considered++
-		if r >= '!' && r <= '~' && !isAlnum(r) {
+		if isArtSymbol(r) {
 			symbols++
 		}
 	}
@@ -83,7 +96,7 @@ func capsSpam(raw string) (bool, string) {
 }
 
 // maxCharRun is the run of one character that counts as a flood.
-const maxCharRun = 10
+const maxCharRun = 20
 
 // repeatedChars blocks a run of maxCharRun identical characters. It reads the
 // raw message, before normalize collapses runs.
