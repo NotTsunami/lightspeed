@@ -84,6 +84,12 @@ type Bot struct {
 	customCD *cooldowns // per custom command
 	warnCD   *cooldowns // per user, filter warnings
 
+	// ownSent holds the lines the bot sent lately, by text. It is set only when
+	// the bot runs on the channel owner's account: chat events from that account
+	// are then either the bot's lines coming back or the owner typing, and only
+	// the text tells them apart.
+	ownSent *cooldowns
+
 	duelMu sync.Mutex
 	duels  map[string]*pendingDuel // by target user ID
 
@@ -139,6 +145,9 @@ func New(cfg *config.Config, st *store.Store, fe *filters.Engine, lm *loyalty.Ma
 		followChecked: make(map[string]followCheck),
 		dbJobs:        newLimiter("database", 4, 64),
 		apiJobs:       newLimiter("helix", 8, 128),
+	}
+	if d.BotID != "" && d.BotID == d.BroadcasterID {
+		b.ownSent = newCooldowns()
 	}
 	if lm != nil {
 		lm.SetLiveCheck(b.Live)
@@ -218,11 +227,28 @@ func (b *Bot) send(ctx context.Context, text string) {
 	if b.chat == nil {
 		return
 	}
+	if b.ownSent != nil {
+		// Before sending: the event can arrive ahead of the API's reply.
+		b.ownSent.mark(ownKey(text), time.Now())
+	}
 	sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := b.chat.SendChatMessage(sendCtx, text); err != nil && ctx.Err() == nil {
 		log().Warnw("could not send chat message", "err", err, "text", truncate(text, 80))
 	}
+}
+
+// ownEchoWindow is how long a sent line is expected to take to come back as a
+// chat event.
+const ownEchoWindow = 30 * time.Second
+
+// ownKey reduces a line to what survives Twitch's whitespace trimming.
+func ownKey(text string) string { return strings.Join(strings.Fields(text), " ") }
+
+// isOwnMessage reports whether a chat event from the bot's account is a line
+// the bot sent. On a separate bot account that is all of them.
+func (b *Bot) isOwnMessage(text string) bool {
+	return b.ownSent == nil || b.ownSent.remaining(ownKey(text), ownEchoWindow, time.Now()) > 0
 }
 
 // truncate shortens s to n runes, for logs.
@@ -582,6 +608,9 @@ func (b *Bot) runJanitor(ctx context.Context) {
 // sweep drops cooldowns past their window, expired duel challenges, and old
 // follow checks (which then re-resolve).
 func (b *Bot) sweep(now time.Time) {
+	if b.ownSent != nil {
+		b.ownSent.sweep(now, fixedWindow(ownEchoWindow))
+	}
 	b.lastCmd.sweep(now, fixedWindow(minCommandInterval))
 	b.warnCD.sweep(now, fixedWindow(warnInterval))
 	b.gambleCD.sweep(now, fixedWindow(seconds(b.cfg.Gamble.CooldownSeconds)))

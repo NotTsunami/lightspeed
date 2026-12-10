@@ -581,3 +581,54 @@ func TestFollowAlerts(t *testing.T) {
 		t.Fatalf("follow after the window = %q", got)
 	}
 }
+
+// sentLines is a ChatSender that records what was sent.
+type sentLines struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (s *sentLines) SendChatMessage(_ context.Context, text string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lines = append(s.lines, text)
+	return nil
+}
+
+// TestOwnerAccountBot: when the bot runs on the channel owner's account, the
+// owner's commands still work, and the bot's replies coming back as chat
+// events are not treated as the owner typing.
+func TestOwnerAccountBot(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "bot.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	cfg := &config.Config{}
+	cfg.Twitch.Channel = "streamer"
+	cfg.Commands.Prefix = "!"
+	// A reply that would run a command again if the bot read it as chat.
+	cfg.Commands.Custom = []config.CustomCommand{{Name: "loop", Response: "!loop"}}
+	chat := &sentLines{}
+	b := New(cfg, st, filters.New(cfg.Filters), loyalty.New(st, cfg.Loyalty, "streamer"), Deps{
+		Chat: chat, BroadcasterID: "100", BotID: "100",
+	})
+	owner := map[string]int{"broadcaster": 1}
+
+	b.HandleEvent(chatEvent("100", "streamer", "!ping", owner))
+	reply := nextLine(t, b)
+	if !strings.Contains(reply, "pong") {
+		t.Fatalf("the owner's command got %q", reply)
+	}
+
+	// The reply is sent, then comes back from Twitch with its spacing trimmed.
+	b.send(context.Background(), reply)
+	b.HandleEvent(chatEvent("100", "streamer", "  "+reply+" ", owner))
+	noLine(t, b)
+
+	b.HandleEvent(chatEvent("100", "streamer", "!loop", owner))
+	line := nextLine(t, b)
+	b.send(context.Background(), line)
+	b.HandleEvent(chatEvent("100", "streamer", line, owner))
+	noLine(t, b) // "!loop" coming back is the bot's own line, not a new command
+}

@@ -37,7 +37,7 @@ type ChatSender interface {
 // handleChat runs a channel.chat.message event through the pipeline.
 func (b *Bot) handleChat(ev eventsub.Event) {
 	// EventSub also delivers the bot's own messages.
-	if ev.UserID == "" || ev.UserID == b.botID {
+	if ev.UserID == "" || (ev.UserID == b.botID && b.isOwnMessage(ev.Message)) {
 		return
 	}
 	room := ev.BroadcasterID
