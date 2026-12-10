@@ -167,18 +167,15 @@ func TestResolveFollowerThrottle(t *testing.T) {
 	}
 }
 
-// TestMaskInterior checks the centered, capped mask and that short names are
-// left alone.
-func TestMaskInterior(t *testing.T) {
-	mask := func(s string) string {
-		r := []rune(s)
-		maskInterior(r)
-		return string(r)
-	}
+// TestDeping checks the centered, capped mask, and that every login a viewer
+// could have comes back changed, so printing it can't ping them.
+func TestDeping(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"", ""},
-		{"ab", "ab"},
-		{"abcd", "abcd"},     // interior empty: unchanged
+		{"a", "a"},
+		{"ab", "*b"},
+		{"bob", "b*b"},
+		{"abcd", "a*cd"},
 		{"abcde", "ab*de"},   // one masked, edges kept
 		{"abcdef", "ab*def"}, // centered single mask
 		{"abcdefghi", "abcd*fghi"},
@@ -187,27 +184,13 @@ func TestMaskInterior(t *testing.T) {
 		{"abcdefghijklmnopqrst", "abcdefgh***lmnopqrst"}, // long name still capped at three
 	}
 	for _, c := range cases {
-		if got := mask(c.in); got != c.want {
-			t.Errorf("maskInterior(%q) = %q, want %q", c.in, got, c.want)
+		got := deping(c.in)
+		if got != c.want {
+			t.Errorf("deping(%q) = %q, want %q", c.in, got, c.want)
 		}
-	}
-}
-
-// TestDepingBreaksMention: deping never returns the literal login.
-func TestDepingBreaksMention(t *testing.T) {
-	const zeroWidthSpace = "​"
-	for _, login := range []string{"bob", "alice", "longusername", "xqcow", "123456"} {
-		got := deping(login)
-		if got == login {
-			t.Errorf("deping(%q) returned the literal login. It would still ping", login)
+		if len(c.in) >= 2 && (got == c.in || len(got) != len(c.in)) {
+			t.Errorf("deping(%q) = %q must change the login and keep its length", c.in, got)
 		}
-		if len([]rune(login)) >= 2 && !strings.Contains(got, zeroWidthSpace) {
-			t.Errorf("deping(%q) = %q is missing the zero-width break", login, got)
-		}
-	}
-	// A name long enough to mask must contain an asterisk.
-	if got := deping("longusername"); !strings.Contains(got, "*") {
-		t.Errorf("deping(%q) = %q has no masked characters", "longusername", got)
 	}
 }
 

@@ -370,69 +370,29 @@ func (b *Bot) leaderboardLine() (line string, ok bool) {
 	return b.lbLine, true
 }
 
-// homoglyphs maps Latin letters to identical-looking Cyrillic ones, which
-// Twitch leaves intact (unlike zero-width spaces).
-var homoglyphs = map[rune]rune{
-	'a': '\u0430', // Cyrillic а
-	'c': '\u0441', // Cyrillic с
-	'e': '\u0435', // Cyrillic е
-	'i': '\u0456', // Cyrillic і
-	'j': '\u0458', // Cyrillic ј
-	'k': '\u043a', // Cyrillic к
-	'o': '\u043e', // Cyrillic о
-	'p': '\u0440', // Cyrillic р
-	's': '\u0455', // Cyrillic ѕ
-	'x': '\u0445', // Cyrillic х
-	'y': '\u0443', // Cyrillic у
-}
-
-// deping rewrites a login so printing it doesn't ping the user, while keeping
-// it recognizable:
-//
-//  1. Mask a few interior characters with asterisks. With real characters gone,
-//     nothing (Twitch or a client like 7TV) can rebuild the name; this is the
-//     defense that matters.
-//  2. Swap the first letter that has a homoglyph.
-//  3. Insert a zero-width space after the first character.
-//
-// Logins too short to mask still get steps 2 and 3.
-func deping(login string) string {
-	const zeroWidthSpace = '\u200b'
-	r := []rune(login)
-
-	maskInterior(r)
-
-	for i, c := range r {
-		if h, ok := homoglyphs[c]; ok {
-			r[i] = h
-			break
-		}
-	}
-	if len(r) < 2 {
-		return string(r)
-	}
-	return string(r[0]) + string(zeroWidthSpace) + string(r[1:])
-}
-
-// maskEdge runes stay visible at each end of a masked login.
+// maskEdge runes stay visible at each end of a masked login, when it is long
+// enough.
 const maskEdge = 2
 
 // maxMaskRunes caps the mask; one masked character already breaks the ping.
 const maxMaskRunes = 3
 
-// maskInterior replaces a centered run of about a third of the interior (at
-// most maxMaskRunes) with asterisks, in place.
-func maskInterior(r []rune) {
+// deping rewrites a login so printing it doesn't ping the user, while keeping
+// it recognizable: a centered run of about a third of its interior (at most
+// maxMaskRunes characters) becomes asterisks. With real characters gone,
+// nothing (Twitch or a client like 7TV) can rebuild the name.
+func deping(login string) string {
+	r := []rune(login)
 	n := len(r)
-	interior := n - 2*maskEdge
-	if interior < 1 {
-		return
+	if n < 2 {
+		return login
 	}
-	maskLen := min(max(interior/3, 1), maxMaskRunes)
+	maskLen := min(max((n-2*maskEdge)/3, 1), maxMaskRunes)
 	start := (n - maskLen) / 2
 	for i := start; i < start+maskLen; i++ {
 		r[i] = '*'
 	}
+	return string(r)
 }
 
 // reply sends a chat message addressed to the command's author.
