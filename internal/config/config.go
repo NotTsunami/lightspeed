@@ -513,6 +513,10 @@ func (c *Config) Validate() error {
 	if c.Auth.ClientID == "" {
 		return fmt.Errorf("auth.client_id is required; create a Public app at https://dev.twitch.tv/console/apps, then run `lightspeed --auth`")
 	}
+	// A non-positive interval would never award anything.
+	if c.Loyalty.Enabled && c.Loyalty.IntervalSeconds <= 0 {
+		return fmt.Errorf("loyalty.interval_seconds must be > 0 when loyalty.enabled")
+	}
 	if c.Shoutout.MinRaidViewers < 0 {
 		return fmt.Errorf("shoutout.min_raid_viewers must be >= 0")
 	}

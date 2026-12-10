@@ -318,3 +318,17 @@ func TestBlockedPatternsMustCompile(t *testing.T) {
 		t.Fatalf("invalid pattern: err = %v, want it named", err)
 	}
 }
+
+// TestLoyaltyIntervalValidation: an interval that would never award points is
+// a config error while loyalty is on.
+func TestLoyaltyIntervalValidation(t *testing.T) {
+	c := baseValid()
+	c.Loyalty.IntervalSeconds = 0
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "loyalty.interval_seconds") {
+		t.Fatalf("err = %v, want loyalty.interval_seconds named", err)
+	}
+	c.Loyalty.Enabled = false
+	if err := c.Validate(); err != nil {
+		t.Fatalf("the interval should not matter with loyalty off: %v", err)
+	}
+}
