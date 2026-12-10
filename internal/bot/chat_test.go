@@ -445,3 +445,54 @@ func TestCommandsDoNotEchoArbitraryText(t *testing.T) {
 		t.Errorf("valid login reply = %q", got)
 	}
 }
+
+func follow(id, login string) eventsub.Event {
+	return eventsub.Event{Type: "channel.follow", UserID: id, UserLogin: login, UserName: login}
+}
+
+// TestFollowAlerts: one thank-you per viewer, and a wave of follows can't
+// flood chat.
+func TestFollowAlerts(t *testing.T) {
+	b, st, _ := pipelineBot(t, func(c *config.Config) {
+		c.Events = config.EventsConfig{Enabled: true, FollowMessage: "thanks {user}"}
+	})
+
+	for range 3 { // following again, or toggling the button
+		b.HandleEvent(follow("42", "regular"))
+	}
+	if got := nextLine(t, b); got != "thanks regular" {
+		t.Fatalf("follow line = %q", got)
+	}
+	noLine(t, b)
+
+	// Someone the bot already knows follows is not thanked again either.
+	st.SetFollower("43", "oldfriend", true)
+	b.HandleEvent(follow("43", "oldfriend"))
+	noLine(t, b)
+
+	for i := range 50 {
+		b.HandleEvent(follow(fmt.Sprint("bot", i), fmt.Sprint("followbot", i)))
+	}
+	lines := 0
+	for {
+		if _, ok := recvOut(b.outbound); !ok {
+			break
+		}
+		lines++
+	}
+	if want := followAlertBurst - 1; lines != want { // one was used above
+		t.Fatalf("50 follows in a minute produced %d lines, want %d", lines, want)
+	}
+	if !st.Get("bot49", "").IsFollower {
+		t.Fatal("an unannounced follower was not recorded")
+	}
+
+	// The next window announces again.
+	b.followMu.Lock()
+	b.followWindow = time.Now().Add(-2 * followAlertWindow)
+	b.followMu.Unlock()
+	b.HandleEvent(follow("99", "latecomer"))
+	if got := nextLine(t, b); got != "thanks latecomer" {
+		t.Fatalf("follow after the window = %q", got)
+	}
+}

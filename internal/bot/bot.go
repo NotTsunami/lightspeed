@@ -89,6 +89,9 @@ type Bot struct {
 
 	followMu      sync.Mutex
 	followChecked map[string]followCheck // by user ID
+	// Follow announcements in the current followAlertWindow.
+	followWindow time.Time
+	followAlerts int
 
 	// Bounded background work, so chat spam can't pile it up.
 	dbJobs  *limiter

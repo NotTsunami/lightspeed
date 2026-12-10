@@ -318,6 +318,16 @@ func TestGambleStats(t *testing.T) {
 	}
 }
 
+func TestSetFollowerReportsPrevious(t *testing.T) {
+	st := openTemp(t)
+	if st.SetFollower("u", "viewer", true) {
+		t.Fatal("a new viewer was reported as already following")
+	}
+	if !st.SetFollower("u", "viewer", true) {
+		t.Fatal("a repeat follow was not reported as already following")
+	}
+}
+
 func schemaVersionOf(t *testing.T, db *sql.DB) int {
 	t.Helper()
 	var v int

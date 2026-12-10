@@ -49,10 +49,13 @@ func (b *Bot) HandleEvent(ev eventsub.Event) {
 		b.store.SetSub(ev.UserID, ev.UserLogin, false)
 		log().Infow("subscription ended", "user", ev.UserLogin)
 	case "channel.follow":
-		b.store.SetFollower(ev.UserID, ev.UserLogin, true)
 		b.markFollowerChecked(ev.UserID)
 		log().Infow("new follower", "user", ev.UserLogin)
-		b.announce(b.cfg.Events.FollowMessage, "{user}", eventName(ev))
+		// Thanked once: Twitch has no unfollow event, so someone following again
+		// (or toggling it to spam the alert) is already recorded as a follower.
+		if was := b.store.SetFollower(ev.UserID, ev.UserLogin, true); !was && b.followAlertAllowed(time.Now()) {
+			b.announce(b.cfg.Events.FollowMessage, "{user}", eventName(ev))
+		}
 	case "channel.raid":
 		log().Infow("incoming raid", "from", ev.FromBroadcasterLogin, "viewers", ev.Viewers)
 		b.announce(b.cfg.Events.RaidMessage,
@@ -62,6 +65,29 @@ func (b *Bot) HandleEvent(ev eventsub.Event) {
 	case "channel.channel_points_custom_reward_redemption.add":
 		b.handleStimulus(ev)
 	}
+}
+
+
+// Follow announcements are rationed, so a wave of follow bots (whose names
+// the attacker picks) can't flood chat through the bot.
+const (
+	followAlertBurst  = 5
+	followAlertWindow = time.Minute
+)
+
+// followAlertAllowed reports whether another follow may be announced in the
+// current window.
+func (b *Bot) followAlertAllowed(now time.Time) bool {
+	b.followMu.Lock()
+	defer b.followMu.Unlock()
+	if now.Sub(b.followWindow) >= followAlertWindow {
+		b.followWindow, b.followAlerts = now, 0
+	}
+	b.followAlerts++
+	if b.followAlerts == followAlertBurst+1 {
+		log().Infow("more follows than usual; follow alerts are paused for the rest of this minute")
+	}
+	return b.followAlerts <= followAlertBurst
 }
 
 // Redemption statuses.

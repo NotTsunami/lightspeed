@@ -491,13 +491,15 @@ func (s *Store) SetSub(id, login string, isSub bool) {
 	s.dirty[id] = struct{}{}
 }
 
-// SetFollower sets a user's follower status.
-func (s *Store) SetFollower(id, login string, isFollower bool) {
+// SetFollower sets a user's follower status and reports what it was before.
+func (s *Store) SetFollower(id, login string, isFollower bool) (was bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u := s.getOrLoadLocked(id, login)
+	was = u.IsFollower
 	u.IsFollower = isFollower
 	s.dirty[id] = struct{}{}
+	return was
 }
 
 // MarkSeen records a chat sighting. It only upgrades sub/follower status: a
