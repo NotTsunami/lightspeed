@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.1.1 (2026-12-10)
+
+### Changed
+
+- `repeated_chars` takes a run of 20 identical characters, up from 10.
+
+### Fixed
+
+- Chat going out faster than Twitch allows when the bot isn't a moderator. The
+  bot reads its standing from the badges on its own messages: up to 100
+  messages per 30 seconds as the broadcaster, a moderator or a VIP, and 20
+  otherwise.
+- `ascii_spam` missing art drawn with box-drawing, block, geometric-shape or
+  Braille characters.
+
 ## v1.1.0 (2026-12-10)
 
 ### Added
