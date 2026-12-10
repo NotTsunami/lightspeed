@@ -1,0 +1,15 @@
+# Local config, secrets, and data
+config.toml
+tokens*.json
+*.db
+*.db-wal
+*.db-shm
+
+# Build output
+/bin/
+*.exe
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

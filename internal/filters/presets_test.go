@@ -1,0 +1,143 @@
+package filters
+
+import (
+	"testing"
+
+	"github.com/NotTsunami/lightspeed/internal/config"
+)
+
+func presetEngine(names ...string) *Engine {
+	return New(config.FiltersConfig{
+		Enabled:         true,
+		ProfanityAction: "delete",
+		TimeoutSeconds:  600,
+		Presets:         names,
+	})
+}
+
+// TestPresetsCoverConfig guards the two declarations from drifting: every preset
+// advertised in config must have an implementation here, and vice versa.
+func TestPresetsCoverConfig(t *testing.T) {
+	for _, p := range config.FilterPresets {
+		if presetBuilders[p.Name] == nil {
+			t.Errorf("config preset %q has no builder in filters package", p.Name)
+		}
+	}
+	if len(presetBuilders) != len(config.FilterPresets) {
+		t.Errorf("builder count %d != config preset count %d", len(presetBuilders), len(config.FilterPresets))
+	}
+}
+
+func TestProfanityPreset(t *testing.T) {
+	e := presetEngine("profanity")
+	blocked := []string{"what the fuck", "f u c k you", "sh1t", "you BITCH"}
+	for _, m := range blocked {
+		if !e.Check(m).Blocked {
+			t.Errorf("expected %q to be blocked", m)
+		}
+	}
+	for _, m := range []string{"hello there", "good game everyone", "nice play"} {
+		if e.Check(m).Blocked {
+			t.Errorf("expected %q to be allowed", m)
+		}
+	}
+	if got := e.Check("fuck").Reason; got != "profanity" {
+		t.Errorf("reason = %q, want %q", got, "profanity")
+	}
+}
+
+func TestAsciiSpamPreset(t *testing.T) {
+	e := presetEngine("ascii_spam")
+	if !e.Check("¯\\_(ツ)_/¯ !!!@@@###$$$").Blocked {
+		t.Error("expected symbol wall to be blocked")
+	}
+	if !e.Check("<><><><><><><>").Blocked {
+		t.Error("expected ascii art to be blocked")
+	}
+	for _, m := range []string{":)", "hello, world!", "gg wp everyone (nice)"} {
+		if e.Check(m).Blocked {
+			t.Errorf("expected %q to be allowed", m)
+		}
+	}
+}
+
+func TestCapsSpamPreset(t *testing.T) {
+	e := presetEngine("caps_spam")
+	if !e.Check("STOP YELLING AT ME").Blocked {
+		t.Error("expected all-caps to be blocked")
+	}
+	for _, m := range []string{"GG", "LOL that was great", "Hello There Friend"} {
+		if e.Check(m).Blocked {
+			t.Errorf("expected %q to be allowed", m)
+		}
+	}
+}
+
+func TestRepeatedCharsPreset(t *testing.T) {
+	e := presetEngine("repeated_chars")
+	if !e.Check("noooooooooooo way").Blocked {
+		t.Error("expected long letter run to be blocked")
+	}
+	if !e.Check("!!!!!!!!!!!!").Blocked {
+		t.Error("expected long symbol run to be blocked")
+	}
+	for _, m := range []string{"noooo way", "hello", "aaa"} {
+		if e.Check(m).Blocked {
+			t.Errorf("expected %q to be allowed", m)
+		}
+	}
+}
+
+func TestLinkSpamPreset(t *testing.T) {
+	e := presetEngine("link_spam")
+	blocked := []string{"check https://evil.example/x", "visit www.scam.tv now", "go to free-robux.xyz"}
+	for _, m := range blocked {
+		if !e.Check(m).Blocked {
+			t.Errorf("expected %q to be blocked", m)
+		}
+	}
+	for _, m := range []string{"hello world", "i went to the store", "ggwp"} {
+		if e.Check(m).Blocked {
+			t.Errorf("expected %q to be allowed", m)
+		}
+	}
+}
+
+// Presets must do nothing when the engine as a whole is disabled.
+func TestPresetsDisabledEngine(t *testing.T) {
+	e := New(config.FiltersConfig{Enabled: false, ProfanityAction: "delete", Presets: []string{"profanity", "link_spam"}})
+	if e.Check("fuck this https://x.com").Blocked {
+		t.Error("disabled engine must not block")
+	}
+}
+
+func TestProfanityNoCrossWordFalsePositives(t *testing.T) {
+	e := New(config.FiltersConfig{Enabled: true, ProfanityAction: "delete", Presets: []string{"profanity"}})
+	for _, m := range []string{"this hit hard", "I was hit by lag", "bash it", "class hole", "up rick", "this lutefisk"} {
+		if e.Check(m).Blocked {
+			t.Errorf("false positive on %q", m)
+		}
+	}
+	for _, m := range []string{"f.u.c.k", "f . u . c . k", "s h i i i t", "FUUUCK"} {
+		if !e.Check(m).Blocked {
+			t.Errorf("evasion %q not caught", m)
+		}
+	}
+}
+
+func TestBlockedPhraseSpansWords(t *testing.T) {
+	e := New(config.FiltersConfig{Enabled: true, ProfanityAction: "delete", BlockedWords: []string{"free robux"}})
+	if !e.Check("get FREE   robux now").Blocked {
+		t.Error("multi-word blocked phrase not matched")
+	}
+	if e.Check("robux are not free").Blocked {
+		t.Error("phrase matched out of order")
+	}
+}
+
+func BenchmarkCheckProfanity(b *testing.B) {
+	e := New(config.FiltersConfig{Enabled: true, ProfanityAction: "delete", Presets: []string{"profanity", "caps_spam", "link_spam"}})
+	for b.Loop() {
+		e.Check("that was a really good play, gg everyone! see you next stream")
+	}
+}

@@ -1,0 +1,698 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Lightspeed · Config</title>
+<style>
+  /* Lightspeed config editor: a dark instrument panel with an amber accent.
+     No web fonts and no external requests. */
+  :root {
+    --bg:        #0a0b0d;
+    --bg-2:      #0d0f12;
+    --panel:     #101317;
+    --panel-2:   #14181d;
+    --field:     #0c0e11;
+    --field-hi:  #12151a;
+    --line:      #21252c;
+    --line-hi:   #303641;
+    --ink:       #e9e2d2;   /* warm phosphor white */
+    --dim:       #aca595;   /* ≥7.2:1 on every surface */
+    --faint:     #8c8678;   /* ≥4.9:1 on every surface */
+    --amber:     #ffb454;   /* primary signal */
+    --amber-hi:  #ffd49a;
+    --amber-lo:  #c97e2c;
+    --ok:        #a4d57a;
+    --err:       #ff6f5e;
+    --mono: "Cascadia Code", "JetBrains Mono", ui-monospace, "SF Mono",
+            "Consolas", "Menlo", monospace;
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+
+  body {
+    margin: 0;
+    color: var(--ink);
+    font-family: var(--mono);
+    font-size: 14px;
+    line-height: 1.55;
+    background-color: var(--bg);
+    /* faint amber corner light */
+    background-image:
+      radial-gradient(1100px 600px at 88% -10%, rgba(255,180,84,.06), transparent 60%),
+      radial-gradient(900px 700px at -5% 110%, rgba(255,180,84,.035), transparent 55%),
+      linear-gradient(var(--bg-2) 0 0);
+    background-attachment: fixed;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  /* film grain */
+  body::after {
+    content: ""; position: fixed; inset: 0; z-index: 60; pointer-events: none;
+    opacity: .5;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.045'/%3E%3C/svg%3E");
+    background-size: 140px 140px;
+    mix-blend-mode: overlay;
+  }
+  ::selection { background: var(--amber); color: #1a1206; }
+
+  /* ── Header ───────────────────────────────────────────────── */
+  header {
+    position: sticky; top: 0; z-index: 40;
+    background: linear-gradient(180deg, rgba(10,11,13,.94), rgba(10,11,13,.82));
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--line);
+  }
+  .head-inner {
+    max-width: 940px; margin: 0 auto;
+    display: flex; align-items: center; gap: 16px;
+    padding: 15px 28px 13px;
+  }
+  .mark {
+    display: grid; place-items: center;
+    width: 34px; height: 34px; flex: none;
+    border: 1px solid var(--amber-lo);
+    color: var(--amber);
+    background: linear-gradient(180deg, rgba(255,180,84,.10), transparent);
+    font-size: 17px; font-weight: 700;
+    clip-path: polygon(0 0, 100% 0, 100% 70%, 82% 100%, 0 100%);
+  }
+  .titles h1 {
+    margin: 0; font-size: 19px; font-weight: 700;
+    letter-spacing: .3em; text-transform: uppercase;
+    color: var(--ink);
+  }
+  .titles .sub {
+    margin-top: 2px; font-size: 11px; letter-spacing: .22em;
+    text-transform: uppercase; color: var(--amber-lo);
+  }
+  .spacer { flex: 1; }
+
+  /* ── Layout ───────────────────────────────────────────────── */
+  main {
+    position: relative; z-index: 1;
+    max-width: 940px; margin: 0 auto;
+    padding: 34px 28px 140px;
+    counter-reset: bay;
+  }
+  .intro {
+    margin: 0 2px 26px; padding-left: 14px;
+    border-left: 2px solid var(--amber-lo);
+    font-size: 13px; color: var(--dim); letter-spacing: .02em;
+    animation: rise .5s cubic-bezier(.2,.7,.2,1) both;
+  }
+  .intro b { color: var(--amber); font-weight: 600; }
+
+  /* ── Instrument bays (sections) ───────────────────────────── */
+  section {
+    counter-increment: bay;
+    position: relative;
+    background:
+      linear-gradient(180deg, var(--panel), var(--panel-2));
+    border: 1px solid var(--line);
+    padding: 24px 26px;
+    margin-bottom: 20px;
+    animation: rise .55s cubic-bezier(.2,.7,.2,1) both;
+  }
+  /* corner brackets */
+  section::before, section::after {
+    content: ""; position: absolute; width: 12px; height: 12px;
+    border: 1px solid var(--amber-lo); pointer-events: none; opacity: .55;
+  }
+  section::before { top: -1px; left: -1px; border-right: 0; border-bottom: 0; }
+  section::after  { bottom: -1px; right: -1px; border-left: 0; border-top: 0; }
+  section:hover { border-color: var(--line-hi); }
+  @keyframes rise { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+  section:nth-of-type(1){animation-delay:.04s}
+  section:nth-of-type(2){animation-delay:.10s}
+  section:nth-of-type(3){animation-delay:.16s}
+  section:nth-of-type(4){animation-delay:.22s}
+  section:nth-of-type(5){animation-delay:.28s}
+  section:nth-of-type(6){animation-delay:.34s}
+  section:nth-of-type(7){animation-delay:.40s}
+  section:nth-of-type(8){animation-delay:.46s}
+  section:nth-of-type(9){animation-delay:.52s}
+  section:nth-of-type(10){animation-delay:.58s}
+
+  .sec-head {
+    display: flex; align-items: center; gap: 13px;
+    margin: 0 0 20px; padding-bottom: 14px;
+    border-bottom: 1px dashed var(--line);
+  }
+  .sec-head .num {
+    font-size: 11px; font-weight: 700; letter-spacing: .1em;
+    color: var(--amber);
+    border: 1px solid var(--amber-lo); padding: 3px 7px;
+    background: rgba(255,180,84,.06);
+  }
+  .sec-head .num::before { content: counter(bay, decimal-leading-zero); }
+  .sec-head h2 {
+    margin: 0; font-size: 15px; font-weight: 700;
+    letter-spacing: .2em; text-transform: uppercase; color: var(--ink);
+  }
+  .sec-head .tag {
+    margin-left: auto; font-size: 11px; letter-spacing: .14em;
+    text-transform: uppercase; color: var(--faint);
+  }
+
+  /* ── Fields ───────────────────────────────────────────────── */
+  .field { margin-bottom: 16px; }
+  .field:last-child { margin-bottom: 0; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 580px) { .grid { grid-template-columns: 1fr; } }
+
+  label {
+    display: block; margin-bottom: 7px;
+    font-size: 12px; letter-spacing: .12em; text-transform: uppercase;
+    color: var(--dim); font-weight: 600;
+  }
+  label .hint {
+    color: var(--faint); font-weight: 400; letter-spacing: .04em;
+    text-transform: none;
+  }
+  /* a description under a switch, outside its label */
+  .field > .hint {
+    display: block; margin-top: -8px;
+    font-size: 12px; color: var(--faint); letter-spacing: .02em;
+  }
+
+  input[type=text], input[type=number], input[type=password], textarea, select {
+    width: 100%; padding: 11px 13px;
+    background: var(--field);
+    border: 1px solid var(--line);
+    border-radius: 0;
+    color: var(--ink);
+    font-family: var(--mono); font-size: 13.5px;
+    font-variant-numeric: tabular-nums;
+    outline: none;
+    transition: border-color .14s, box-shadow .14s, background .14s;
+  }
+  input::placeholder, textarea::placeholder { color: var(--faint); }
+  input:hover, textarea:hover, select:hover { border-color: var(--line-hi); background: var(--field-hi); }
+  input:focus, textarea:focus, select:focus {
+    border-color: var(--amber-lo);
+    background: var(--field-hi);
+    box-shadow: 0 0 0 1px var(--amber-lo);
+    color: var(--amber-hi);
+  }
+  textarea {
+    resize: vertical; min-height: 80px; line-height: 1.6;
+  }
+  select {
+    appearance: none; cursor: pointer; padding-right: 36px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8' fill='none'%3E%3Cpath d='M1 1.5 6 6.5l5-5' stroke='%23c97e2c' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat; background-position: right 13px center;
+  }
+
+  /* ── Panel switch (real checkbox, styled) ─────────────────── */
+  .toggle { display: inline-flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+  .toggle input {
+    appearance: none; -webkit-appearance: none; margin: 0;
+    position: relative; width: 62px; height: 26px; flex: none; cursor: pointer;
+    background: var(--field); border: 1px solid var(--line-hi);
+    transition: border-color .18s, background .18s, box-shadow .18s;
+  }
+  .toggle input::before {
+    /* OFF / ON label in the track */
+    content: "OFF"; position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+    font-size: 11px; letter-spacing: .04em; color: var(--faint);
+    font-family: var(--mono); font-weight: 700;
+  }
+  .toggle input::after {
+    content: ""; position: absolute; top: 2px; left: 2px;
+    width: 20px; height: 20px;
+    background: #6e6a5f; transition: transform .18s, background .18s, box-shadow .18s;
+  }
+  .toggle input:checked {
+    background: rgba(255,180,84,.10); border-color: var(--amber-lo);
+  }
+  .toggle input:checked::before { content: "ON"; left: 8px; right: auto; color: var(--amber); }
+  .toggle input:checked::after {
+    transform: translateX(36px);
+    background: var(--amber);
+  }
+  .toggle input:focus-visible { outline: 1px solid var(--amber); outline-offset: 2px; }
+  .toggle label {
+    margin: 0; cursor: pointer; color: var(--ink);
+    font-size: 12px; letter-spacing: .14em; text-transform: uppercase; font-weight: 600;
+  }
+
+  /* ── Modules grid ─────────────────────────────────────────── */
+  .modules { display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); gap: 14px; }
+  @media (max-width: 400px) { .modules { grid-template-columns: 1fr; } }
+  .module {
+    background: var(--field);
+    border: 1px solid var(--line);
+    border-top: 2px solid var(--amber-lo);
+    padding: 16px 16px 17px;
+    transition: opacity .18s, border-color .18s;
+  }
+  .module .toggle { margin-bottom: 11px; }
+  .module-desc {
+    margin: 0; font-size: 12px; letter-spacing: .02em; color: var(--dim);
+  }
+  .modules-note {
+    margin: 14px 0 0; font-size: 12px; letter-spacing: .02em;
+    color: var(--dim); padding-left: 13px; border-left: 1px solid var(--amber-lo);
+  }
+
+  /* ── Disclosure (collapsed-by-default details) ────────────── */
+  details.disclosure { border: 1px solid var(--line); background: var(--field); }
+  details.disclosure > summary {
+    list-style: none; cursor: pointer; user-select: none;
+    display: flex; align-items: center; gap: 11px;
+    padding: 14px 16px;
+    font-size: 12px; letter-spacing: .14em; text-transform: uppercase;
+    color: var(--ink); font-weight: 600;
+    transition: background .14s, color .14s;
+  }
+  details.disclosure > summary::-webkit-details-marker { display: none; }
+  details.disclosure > summary:hover { background: var(--field-hi); color: var(--amber-hi); }
+  /* chevron rotates with the open state */
+  details.disclosure > summary::before {
+    content: ""; flex: none; width: 9px; height: 9px;
+    border-right: 1.6px solid var(--amber-lo); border-bottom: 1.6px solid var(--amber-lo);
+    transform: rotate(-45deg); transition: transform .18s;
+  }
+  details.disclosure[open] > summary::before { transform: rotate(45deg); }
+  details.disclosure > summary .hint {
+    color: var(--faint); font-weight: 400; letter-spacing: .04em; text-transform: none;
+  }
+  details.disclosure > summary .count {
+    margin-left: auto; font-size: 11px; letter-spacing: .12em;
+    color: var(--faint); text-transform: uppercase;
+  }
+  .disclosure-body { padding: 4px 16px 18px; border-top: 1px dashed var(--line); }
+
+  /* ── Range slider ─────────────────────────────────────────── */
+  .slider { display: flex; align-items: center; gap: 16px; }
+  input[type=range] {
+    -webkit-appearance: none; appearance: none;
+    flex: 1; height: 24px; padding: 0; border: 0; background: transparent; cursor: pointer;
+  }
+  input[type=range], input[type=range]:hover, input[type=range]:focus {
+    background: transparent; border: 0; box-shadow: none; outline: none;
+  }
+  input[type=range]::-webkit-slider-runnable-track {
+    height: 4px; background: var(--line-hi); border: 1px solid var(--line);
+  }
+  input[type=range]::-moz-range-track {
+    height: 4px; background: var(--line-hi); border: 1px solid var(--line);
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 14px; height: 22px; margin-top: -10px;
+    background: var(--amber); border: 1px solid var(--amber-hi);
+  }
+  input[type=range]::-moz-range-thumb {
+    width: 14px; height: 22px; border-radius: 0;
+    background: var(--amber); border: 1px solid var(--amber-hi);
+  }
+  input[type=range]:focus-visible::-webkit-slider-thumb { outline: 1px solid var(--amber); outline-offset: 2px; }
+  input[type=range]:focus-visible::-moz-range-thumb { outline: 1px solid var(--amber); outline-offset: 2px; }
+  .slider-val {
+    flex: none; min-width: 54px; text-align: center;
+    padding: 7px 10px;
+    background: var(--field); border: 1px solid var(--line);
+    color: var(--amber-hi); font-size: 14px; font-variant-numeric: tabular-nums;
+  }
+
+  /* ── Custom command rows (built in app.js) ────────────────── */
+  .cmd {
+    position: relative;
+    background: var(--field);
+    border: 1px solid var(--line);
+    border-left: 2px solid var(--amber-lo);
+    padding: 17px 17px 19px;
+    margin-bottom: 14px;
+  }
+  .cmd-head { display: flex; gap: 13px; align-items: flex-end; }
+  .cmd-head .field { flex: 1; margin-bottom: 0; }
+  .cmd-meta { display: flex; gap: 24px; align-items: center; margin-top: 15px; }
+  .cmd-meta .field { margin-bottom: 0; width: 150px; }
+  .cmd-meta .toggle { margin-bottom: 0; }
+  .cmd-remove {
+    flex: none; padding: 9px 13px; line-height: 1;
+    font-size: 11px; letter-spacing: .12em; text-transform: uppercase;
+    background: transparent; border: 1px solid var(--line-hi); color: var(--dim);
+  }
+  .cmd-remove:hover { border-color: var(--err); color: var(--err); background: rgba(255,111,94,.07); }
+  .cmd-empty {
+    color: var(--faint); font-size: 12px; letter-spacing: .04em;
+    margin-bottom: 14px; padding: 14px;
+    border: 1px dashed var(--line); text-align: center; text-transform: uppercase;
+  }
+  #add-custom {
+    width: 100%; color: var(--dim);
+    background: transparent; border: 1px dashed var(--line-hi);
+    letter-spacing: .18em;
+  }
+  #add-custom:hover { color: var(--amber); border-color: var(--amber-lo); background: rgba(255,180,84,.04); }
+
+  /* ── Action bar (status readout) ──────────────────────────── */
+  .bar {
+    position: fixed; bottom: 0; left: 0; right: 0; z-index: 40;
+    background: linear-gradient(0deg, rgba(10,11,13,.96), rgba(10,11,13,.82));
+    backdrop-filter: blur(10px);
+    border-top: 1px solid var(--line);
+    animation: barUp .5s cubic-bezier(.2,.7,.2,1) both .3s;
+  }
+  @keyframes barUp { from { opacity: 0; transform: translateY(100%); } to { opacity: 1; transform: none; } }
+  .bar .inner {
+    max-width: 940px; margin: 0 auto; width: 100%;
+    display: flex; align-items: center; gap: 14px;
+    padding: 14px 28px;
+  }
+  .status {
+    flex: 1; min-width: 0;
+    font-size: 12px; letter-spacing: .04em;
+    display: inline-flex; align-items: center; gap: 11px;
+    color: var(--dim);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .status::before {
+    content: ""; width: 8px; height: 8px; flex: none;
+    background: var(--faint);
+  }
+  .status.ok    { color: var(--ok); }
+  .status.ok::before { background: var(--ok); }
+  .status.err   { color: var(--err); }
+  .status.err::before { background: var(--err); }
+
+  button {
+    font-family: var(--mono); font-size: 12px; font-weight: 700;
+    letter-spacing: .14em; text-transform: uppercase; cursor: pointer;
+    border-radius: 0; padding: 11px 20px;
+    color: var(--ink); background: var(--field-hi);
+    border: 1px solid var(--line-hi);
+    transition: transform .07s, color .14s, background .14s, border-color .14s, box-shadow .14s;
+  }
+  button:hover { border-color: var(--dim); color: var(--ink); }
+  button:active { transform: translateY(1px); }
+  button:disabled { opacity: .45; cursor: default; transform: none; }
+  button.primary {
+    color: #1a1206; border-color: var(--amber);
+    background-color: var(--amber);
+    box-shadow: 0 2px 6px rgba(0,0,0,.45);
+  }
+  button.primary:hover { background-color: var(--amber-hi); border-color: var(--amber-hi); color: #1a1206; }
+  button:focus-visible { outline: 1px solid var(--amber); outline-offset: 2px; }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; }
+  }
+</style>
+</head>
+<body>
+  <header>
+    <div class="head-inner">
+      <span class="mark">⏶</span>
+      <div class="titles">
+        <h1>Lightspeed</h1>
+        <div class="sub">Control · Config</div>
+      </div>
+      <span class="spacer"></span>
+    </div>
+  </header>
+
+  <main id="form">
+    <p class="intro">
+      Direct edit of the on-disk config. Changes apply on <b>next bot start</b>.
+    </p>
+
+    <section>
+      <div class="sec-head"><span class="num"></span><h2>Twitch</h2><span class="tag">identity</span></div>
+      <div class="grid">
+        <div class="field">
+          <label>Bot username <span class="hint">(lowercase)</span></label>
+          <input type="text" data-path="Twitch.Username" autocomplete="off" placeholder="mybotname" />
+        </div>
+        <div class="field">
+          <label>Channel <span class="hint">(lowercase)</span></label>
+          <input type="text" data-path="Twitch.Channel" autocomplete="off" placeholder="mychannel" />
+        </div>
+        <div class="field">
+          <div class="toggle">
+            <input type="checkbox" id="ignore-shared-chat" data-path="Twitch.IgnoreSharedChat" />
+            <label for="ignore-shared-chat">Loyalty-only during shared chat</label>
+          </div>
+          <span class="hint">Skips moderation and commands; your viewers keep earning watch-time.</span>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="sec-head"><span class="num"></span><h2>Auth</h2><span class="tag">device-code · required</span></div>
+      <div class="grid">
+        <div class="field">
+          <label>Client ID <span class="hint">(Public app on dev.twitch.tv)</span></label>
+          <input type="text" data-path="Auth.ClientID" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label>Token cache path</label>
+          <input type="text" data-path="Auth.TokenPath" placeholder="tokens.json" />
+        </div>
+        <div class="field">
+          <label>Scopes <span class="hint">(one per line; blank = defaults)</span></label>
+          <textarea data-path="Auth.Scopes" data-type="lines"></textarea>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="sec-head"><span class="num"></span><h2>Modules</h2><span class="tag">enable / disable</span></div>
+      <div class="modules">
+        <div class="module">
+          <div class="toggle">
+            <input type="checkbox" id="loyalty-enabled" data-path="Loyalty.Enabled" />
+            <label for="loyalty-enabled">Loyalty</label>
+          </div>
+          <p class="module-desc">Watch-time points, !gamble &amp; !duel</p>
+        </div>
+        <div class="module">
+          <div class="toggle">
+            <input type="checkbox" id="fun-enabled" data-path="Fun.Enabled" />
+            <label for="fun-enabled">Fun</label>
+          </div>
+          <p class="module-desc">!8ball &amp; light-hearted commands</p>
+        </div>
+        <div class="module">
+          <div class="toggle">
+            <input type="checkbox" id="filters-enabled" data-path="Filters.Enabled" />
+            <label for="filters-enabled">Filters</label>
+          </div>
+          <p class="module-desc">Moderation pipeline</p>
+        </div>
+        <div class="module">
+          <div class="toggle">
+            <input type="checkbox" id="shoutout-enabled" data-path="Shoutout.Enabled" />
+            <label for="shoutout-enabled">Shoutouts</label>
+          </div>
+          <p class="module-desc">!so &amp; raid shoutouts</p>
+        </div>
+      </div>
+      <p class="modules-note">Gamble and Duel run with Loyalty. Turn one off with the command toggles below.</p>
+    </section>
+
+    <section>
+      <div class="sec-head"><span class="num"></span><h2>Loyalty</h2><span class="tag">watch-time economy</span></div>
+      <div class="grid">
+        <div class="field">
+          <label>Currency name</label>
+          <input type="text" data-path="Loyalty.CurrencyName" placeholder="points" />
+        </div>
+        <div class="field">
+          <label>Award interval <span class="hint">(seconds)</span></label>
+          <input type="number" data-path="Loyalty.IntervalSeconds" data-type="int" min="1" />
+        </div>
+        <div class="field">
+          <label>Points per interval</label>
+          <input type="number" data-path="Loyalty.PointsPerInterval" data-type="int" min="0" />
+        </div>
+        <div class="field">
+          <label>Subscriber multiplier</label>
+          <input type="number" data-path="Loyalty.SubMultiplier" data-type="float" step="0.1" min="0" />
+        </div>
+        <div class="field">
+          <label>Follower multiplier</label>
+          <input type="number" data-path="Loyalty.FollowerMultiplier" data-type="float" step="0.1" min="0" />
+        </div>
+      </div>
+      <div class="toggle" style="margin-top: 16px;">
+        <input type="checkbox" id="loyalty-offline" data-path="Loyalty.EarnWhileOffline" />
+        <label for="loyalty-offline">Keep earning while the stream is offline</label>
+      </div>
+      <div class="field" style="margin-top: 16px;">
+        <label>Blocked users <span class="hint">(logins barred from earning points; one per line)</span></label>
+        <textarea data-path="Loyalty.BlockedUsers" data-type="lines" placeholder="nightbot&#10;streamelements"></textarea>
+      </div>
+    </section>
+
+    <section>
+      <div class="sec-head"><span class="num"></span><h2>Gamble</h2><span class="tag">wager engine</span></div>
+      <div class="field">
+        <label>Win chance <span class="hint">(odds the gambler wins)</span></label>
+        <div class="slider">
+          <input type="range" data-path="Gamble.WinChance" data-type="float" data-fmt="percent" step="0.01" min="0" max="1" />
+          <output class="slider-val">50%</output>
+        </div>
+      </div>
+      <div class="grid">
+        <div class="field">
+          <label>Payout multiplier</label>
+          <input type="number" data-path="Gamble.PayoutMultiplier" data-type="float" step="0.1" min="0" max="1000" />
+        </div>
+        <div class="field">
+          <label>Cooldown <span class="hint">(seconds)</span></label>
+          <input type="number" data-path="Gamble.CooldownSeconds" data-type="int" min="0" />
+        </div>
+        <div class="field">
+          <label>Minimum wager</label>
+          <input type="number" data-path="Gamble.MinWager" data-type="int" min="0" />
+        </div>
+        <div class="field">
+          <label>Maximum wager <span class="hint">(0 = no cap)</span></label>
+          <input type="number" data-path="Gamble.MaxWager" data-type="int" min="0" />
+        </div>
+      </div>
+      <div class="field">
+        <label>Win message <span class="hint">({user} {amount} {wager} {balance} {currency})</span></label>
+        <input type="text" data-path="Gamble.WinMessage" placeholder="🎉 you won {amount} {currency}! balance: {balance}." />
+      </div>
+      <div class="field">
+        <label>Lose message <span class="hint">({user} {amount} {wager} {balance} {currency})</span></label>
+        <input type="text" data-path="Gamble.LoseMessage" placeholder="💀 you lost {amount} {currency}. balance: {balance}." />
+      </div>
+    </section>
+
+    <section>
+      <div class="sec-head"><span class="num"></span><h2>Duel</h2><span class="tag">!duel · coin flip</span></div>
+      <div class="grid">
+        <div class="field">
+          <label>Cooldown <span class="hint">(seconds, per challenger)</span></label>
+          <input type="number" data-path="Duel.CooldownSeconds" data-type="int" min="0" />
+        </div>
+        <div class="field">
+          <label>Accept window <span class="hint">(seconds)</span></label>
+          <input type="number" data-path="Duel.AcceptSeconds" data-type="int" min="1" />
+        </div>
+        <div class="field">
+          <label>Minimum wager</label>
+          <input type="number" data-path="Duel.MinWager" data-type="int" min="0" />
+        </div>
+        <div class="field">
+          <label>Maximum wager <span class="hint">(0 = no cap)</span></label>
+          <input type="number" data-path="Duel.MaxWager" data-type="int" min="0" />
+        </div>
+      </div>
+      <div class="field">
+        <label>Win message <span class="hint">({winner} {loser} {amount} {currency})</span></label>
+        <input type="text" data-path="Duel.WinMessage" placeholder="🪙 the coin flips… @{winner} beats @{loser} and takes {amount} {currency}! 🏆" />
+      </div>
+    </section>
+
+    <section>
+      <div class="sec-head"><span class="num"></span><h2>Shoutouts</h2><span class="tag">!so · raids</span></div>
+      <div class="field">
+        <label>Message <span class="hint">({user} {login} {game} {title} {channel})</span></label>
+        <input type="text" data-path="Shoutout.Message" placeholder="📣 go show some love to {user} at https://twitch.tv/{login}. They were last streaming {game}!" />
+      </div>
+      <div class="grid">
+        <div class="field">
+          <label>Minimum raid size <span class="hint">(viewers, for auto shoutouts)</span></label>
+          <input type="number" data-path="Shoutout.MinRaidViewers" data-type="int" min="0" />
+        </div>
+      </div>
+      <div class="toggle" style="margin-top: 16px;">
+        <input type="checkbox" id="shoutout-raid" data-path="Shoutout.AutoOnRaid" />
+        <label for="shoutout-raid">Shout out raiders automatically</label>
+      </div>
+      <div class="toggle" style="margin-top: 8px;">
+        <input type="checkbox" id="shoutout-native" data-path="Shoutout.Native" />
+        <label for="shoutout-native">Also send Twitch's shoutout card <span class="hint">(bot must be a mod; live only; Twitch cooldowns apply)</span></label>
+      </div>
+    </section>
+
+    <section>
+      <div class="sec-head"><span class="num"></span><h2>Fun</h2><span class="tag">!8ball · canned replies</span></div>
+      <div class="field">
+        <label>8-ball responses <span class="hint">(one per line; blank = built-in answers)</span></label>
+        <textarea data-path="Fun.EightBallResponses" data-type="lines" placeholder="It is certain.&#10;Ask again later.&#10;Don't count on it."></textarea>
+      </div>
+    </section>
+
+    <section>
+      <div class="sec-head"><span class="num"></span><h2>Filters</h2><span class="tag">moderation pipeline</span></div>
+      <div class="grid">
+        <div class="field">
+          <label>Action on match</label>
+          <select data-path="Filters.ProfanityAction">
+            <option value="delete">delete</option>
+            <option value="timeout">timeout</option>
+            <option value="warn">warn</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Timeout <span class="hint">(seconds)</span></label>
+          <input type="number" data-path="Filters.TimeoutSeconds" data-type="int" min="0" />
+        </div>
+      </div>
+      <div class="field">
+        <label>Blocked words <span class="hint">(one per line)</span></label>
+        <textarea data-path="Filters.BlockedWords" data-type="lines"></textarea>
+      </div>
+      <div class="field">
+        <label>Blocked patterns <span class="hint">(regex, one per line; use (?i) for case-insensitivity)</span></label>
+        <textarea data-path="Filters.BlockedPatterns" data-type="lines"></textarea>
+      </div>
+      <div class="field">
+        <label>Presets <span class="hint">(opt-in built-in rules; mods &amp; broadcaster are exempt)</span></label>
+        <div id="filter-presets"></div>
+      </div>
+    </section>
+
+    <section>
+      <div class="sec-head"><span class="num"></span><h2>Custom commands</h2><span class="tag">text responses</span></div>
+      <div id="custom-empty" class="cmd-empty">No custom commands yet.</div>
+      <div id="custom-list"></div>
+      <button id="add-custom" type="button">+ Add command</button>
+    </section>
+
+    <section>
+      <div class="sec-head"><span class="num"></span><h2>Advanced</h2><span class="tag">runtime paths</span></div>
+      <div class="grid">
+        <div class="field">
+          <label>Database path</label>
+          <input type="text" data-path="Database.Path" placeholder="lightspeed.db" />
+        </div>
+        <div class="field">
+          <label>Command prefix</label>
+          <input type="text" data-path="Commands.Prefix" placeholder="!" />
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="sec-head"><span class="num"></span><h2>Built-in commands</h2><span class="tag">enable / disable</span></div>
+      <details class="disclosure" id="commands-disclosure">
+        <summary>Toggle individual commands <span class="hint">(all enabled by default)</span><span class="count" id="commands-count"></span></summary>
+        <div class="disclosure-body">
+          <div class="modules" id="builtin-commands"></div>
+          <p class="modules-note">Disabling a command silences all of its aliases. Custom commands are managed above.</p>
+        </div>
+      </details>
+    </section>
+  </main>
+
+  <div class="bar">
+    <div class="inner">
+      <span id="status" class="status muted">Loading…</span>
+      <button id="reload" type="button">Reload</button>
+      <button id="save" class="primary" type="button">Save changes</button>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

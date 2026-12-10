@@ -1,0 +1,361 @@
+package webui
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/NotTsunami/lightspeed/internal/config"
+)
+
+func TestGetConfigReturnsDefaults(t *testing.T) {
+	dir := t.TempDir()
+	s := NewServer(filepath.Join(dir, "config.toml")) // missing file -> defaults
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+	req.Host, req.RemoteAddr = "127.0.0.1:8077", "127.0.0.1:50000"
+	s.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	var cfg config.Config
+	if err := json.Unmarshal(rec.Body.Bytes(), &cfg); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if cfg.Commands.Prefix != "!" || !cfg.Loyalty.Enabled {
+		t.Errorf("defaults not applied: %+v", cfg)
+	}
+}
+
+// TestCommandsEndpointServesRegistry checks the page gets the built-in command
+// list straight from config.BuiltinCommands.
+func TestCommandsEndpointServesRegistry(t *testing.T) {
+	s := NewServer(filepath.Join(t.TempDir(), "config.toml"))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/commands", nil)
+	req.Host, req.RemoteAddr = "127.0.0.1:8077", "127.0.0.1:50000"
+	s.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	var got []config.BuiltinCommand
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(got) != len(config.BuiltinCommands) || got[0].Name != config.BuiltinCommands[0].Name {
+		t.Fatalf("commands = %+v", got)
+	}
+}
+
+func TestPostValidConfigPersists(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	s := NewServer(path)
+
+	body := `{"Twitch":{"Username":"Bot","Channel":"Chan"},"Auth":{"ClientID":"abc"},
+		"Commands":{"Prefix":"!"},"Filters":{"ProfanityAction":"delete"},
+		"Gamble":{"WinChance":0.5}}`
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewBufferString(body))
+	req.Host, req.RemoteAddr = "localhost:8077", "127.0.0.1:50000"
+	s.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	// File should exist and round-trip through the loader (normalized).
+	loaded, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("reload saved config: %v", err)
+	}
+	if loaded.Twitch.Username != "bot" || loaded.Twitch.Channel != "chan" {
+		t.Errorf("expected normalized values, got %+v", loaded.Twitch)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("config file missing: %v", err)
+	}
+}
+
+func TestPostInvalidConfigRejected(t *testing.T) {
+	dir := t.TempDir()
+	s := NewServer(filepath.Join(dir, "config.toml"))
+
+	// win_chance out of range -> validation error.
+	body := `{"Twitch":{"Username":"b","Channel":"c"},"Auth":{"ClientID":"x"},
+		"Filters":{"ProfanityAction":"delete"},"Gamble":{"WinChance":5}}`
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewBufferString(body))
+	req.Host, req.RemoteAddr = "127.0.0.1:8077", "127.0.0.1:50000"
+	s.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422, got %d", rec.Code)
+	}
+}
+
+// TestUnmanagedFieldsPreserved confirms a UI save (the page has no timers form)
+// does not wipe timers from the on-disk config.
+func TestUnmanagedFieldsPreserved(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+
+	seed := &config.Config{}
+	seed.Twitch.Username = "bot"
+	seed.Twitch.Channel = "chan"
+	seed.Auth.ClientID = "cid"
+	seed.Commands.Prefix = "!"
+	seed.Timers = []config.TimerConfig{{Name: "t", IntervalSeconds: 60, Message: "hi"}}
+	seed.Filters.ProfanityAction = "delete"
+	seed.Gamble.WinChance = 0.5
+	if err := config.Save(path, seed); err != nil {
+		t.Fatalf("seed save: %v", err)
+	}
+
+	s := NewServer(path)
+	// A UI payload: the page never sends timers.
+	body := `{"Twitch":{"Username":"bot","Channel":"chan"},"Auth":{"ClientID":"cid"},
+		"Commands":{"Prefix":"!"},"Filters":{"ProfanityAction":"delete"},"Gamble":{"WinChance":0.5}}`
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewBufferString(body))
+	req.Host, req.RemoteAddr = "127.0.0.1", "127.0.0.1:50000"
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save status %d: %s", rec.Code, rec.Body.String())
+	}
+
+	reloaded, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if len(reloaded.Timers) != 1 || reloaded.Timers[0].Name != "t" {
+		t.Errorf("timers not preserved: %+v", reloaded.Timers)
+	}
+}
+
+// TestCustomCommandsManagedByUI confirms the UI can create custom commands (the
+// submitted list is persisted) and clear them (an empty array).
+func TestCustomCommandsManagedByUI(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	s := NewServer(path)
+
+	// Create a command via a UI-shaped payload that includes the Custom array.
+	body := `{"Twitch":{"Username":"bot","Channel":"chan"},"Auth":{"ClientID":"cid"},
+		"Commands":{"Prefix":"!","Custom":[{"Name":"discord","Response":"join {user}","CooldownSeconds":5}]},
+		"Filters":{"ProfanityAction":"delete"},"Gamble":{"WinChance":0.5}}`
+	if code := postConfig(t, s, body); code != http.StatusOK {
+		t.Fatalf("create custom command: status %d", code)
+	}
+	loaded, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if len(loaded.Commands.Custom) != 1 || loaded.Commands.Custom[0].Name != "discord" {
+		t.Fatalf("custom command not saved: %+v", loaded.Commands.Custom)
+	}
+
+	// Now submit an explicit empty array -> commands cleared.
+	body = `{"Twitch":{"Username":"bot","Channel":"chan"},"Auth":{"ClientID":"cid"},
+		"Commands":{"Prefix":"!","Custom":[]},
+		"Filters":{"ProfanityAction":"delete"},"Gamble":{"WinChance":0.5}}`
+	if code := postConfig(t, s, body); code != http.StatusOK {
+		t.Fatalf("clear custom commands: status %d", code)
+	}
+	loaded, _ = config.Load(path)
+	if len(loaded.Commands.Custom) != 0 {
+		t.Fatalf("custom commands not cleared: %+v", loaded.Commands.Custom)
+	}
+}
+
+// TestCustomCommandInjectionRejected confirms a sigil response submitted through
+// the API is rejected with 422 rather than persisted.
+func TestCustomCommandInjectionRejected(t *testing.T) {
+	dir := t.TempDir()
+	s := NewServer(filepath.Join(dir, "config.toml"))
+	body := `{"Twitch":{"Username":"bot","Channel":"chan"},"Auth":{"ClientID":"cid"},
+		"Commands":{"Prefix":"!","Custom":[{"Name":"x","Response":"/ban {user}"}]},
+		"Filters":{"ProfanityAction":"delete"},"Gamble":{"WinChance":0.5}}`
+	if code := postConfig(t, s, body); code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for injection response, got %d", code)
+	}
+}
+
+func postConfig(t *testing.T, s *Server, body string) int {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewBufferString(body))
+	req.Host, req.RemoteAddr = "127.0.0.1", "127.0.0.1:50000"
+	s.Handler().ServeHTTP(rec, req)
+	return rec.Code
+}
+
+func TestNonLocalHostRejected(t *testing.T) {
+	dir := t.TempDir()
+	s := NewServer(filepath.Join(dir, "config.toml"))
+
+	// Simulates a DNS-rebinding request: reaches the loopback listener but
+	// carries an attacker-controlled hostname in the Host header.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+	req.Host, req.RemoteAddr = "evil.example.com", "127.0.0.1:50000"
+	s.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-local host, got %d", rec.Code)
+	}
+}
+
+func TestCrossOriginPostRejected(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	s := NewServer(path)
+
+	// A "simple" cross-site request: a page elsewhere POSTing text/plain JSON at
+	// the loopback address. Host is local, so only the origin check stops it.
+	req := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewBufferString(`{}`))
+	req.Host, req.RemoteAddr = "127.0.0.1:8077", "127.0.0.1:50000"
+	req.Header.Set("Content-Type", "text/plain")
+	req.Header.Set("Origin", "https://evil.example")
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", rec.Code)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("config file written by cross-origin request (stat err = %v)", err)
+	}
+}
+
+func TestSaveKeepsEventAnnouncements(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	existing := config.LoadOrDefault(path)
+	existing.Twitch.Username, existing.Twitch.Channel, existing.Auth.ClientID = "bot", "chan", "abc"
+	existing.Events.Enabled = true
+	existing.Events.RaidMessage = "custom raid line {user}"
+	if err := config.Save(path, existing); err != nil {
+		t.Fatal(err)
+	}
+
+	s := NewServer(path)
+	body := `{"Twitch":{"Username":"bot","Channel":"chan"},"Auth":{"ClientID":"abc"},"Loyalty":{"Enabled":true,"IntervalSeconds":60,"CurrencyName":"points"},"Gamble":{"WinChance":0.5,"PayoutMultiplier":2},"Filters":{"ProfanityAction":"delete","TimeoutSeconds":600},"Commands":{"Prefix":"!"}}`
+	req := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewBufferString(body))
+	req.Host, req.RemoteAddr = "127.0.0.1:8077", "127.0.0.1:50000"
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save status %d: %s", rec.Code, rec.Body.String())
+	}
+	saved, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !saved.Events.Enabled || saved.Events.RaidMessage != "custom raid line {user}" {
+		t.Fatalf("events were not preserved: %+v", saved.Events)
+	}
+}
+
+func TestRefusesNonLoopbackListen(t *testing.T) {
+	if ln, err := listenLoopback("0.0.0.0:0"); err == nil {
+		ln.Close()
+		t.Fatal("listening on all interfaces was allowed")
+	}
+	ln, err := listenLoopback("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("loopback listen refused: %v", err)
+	}
+	ln.Close()
+}
+
+func TestRejectsNonLoopbackPeers(t *testing.T) {
+	h := localOnly(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	for addr, want := range map[string]int{
+		"127.0.0.1:5000":    http.StatusOK,
+		"[::1]:5000":        http.StatusOK,
+		"192.168.1.20:5000": http.StatusForbidden,
+		"garbage":           http.StatusForbidden,
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+		req.Host = "localhost" // a LAN attacker controls Host; it must not matter
+		req.RemoteAddr = addr
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("RemoteAddr %s: status %d, want %d", addr, rec.Code, want)
+		}
+	}
+}
+
+// TestConcurrentSavesKeepDiskOnlySections fires many saves at once and checks
+// the sections the page has no form for survive.
+func TestConcurrentSavesKeepDiskOnlySections(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	seed := config.LoadOrDefault(path)
+	seed.Twitch.Username, seed.Twitch.Channel, seed.Auth.ClientID = "bot", "chan", "cid"
+	seed.Stimulus.RewardTitle = "Custom title"
+	seed.Timers = []config.TimerConfig{{Name: "t", IntervalSeconds: 60, Message: "hi"}}
+	if err := config.Save(path, seed); err != nil {
+		t.Fatal(err)
+	}
+
+	s := NewServer(path)
+	body := `{"Twitch":{"Username":"bot","Channel":"chan"},"Auth":{"ClientID":"cid"},
+		"Commands":{"Prefix":"!"},"Filters":{"ProfanityAction":"delete"},"Gamble":{"WinChance":0.5}}`
+	var wg sync.WaitGroup
+	for range 25 {
+		wg.Go(func() {
+			if code := postConfig(t, s, body); code != http.StatusOK {
+				t.Errorf("save status %d", code)
+			}
+		})
+	}
+	wg.Wait()
+
+	got, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if got.Stimulus.RewardTitle != "Custom title" || len(got.Timers) != 1 {
+		t.Fatalf("after concurrent saves: stimulus title=%q timers=%d, want the seeded values", got.Stimulus.RewardTitle, len(got.Timers))
+	}
+}
+
+// TestRoutes: the API answers only the methods the page uses, and nothing
+// else is mounted under /api.
+func TestRoutes(t *testing.T) {
+	s := NewServer(filepath.Join(t.TempDir(), "config.toml"))
+	for _, c := range []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodGet, "/", http.StatusOK},
+		{http.MethodGet, "/app.js", http.StatusOK},
+		{http.MethodGet, "/api/config", http.StatusOK},
+		{http.MethodPut, "/api/config", http.StatusMethodNotAllowed},
+		{http.MethodDelete, "/api/config", http.StatusMethodNotAllowed},
+		{http.MethodGet, "/api/health", http.StatusNotFound},
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(c.method, c.path, nil)
+		req.Host, req.RemoteAddr = "127.0.0.1:8077", "127.0.0.1:50000"
+		s.Handler().ServeHTTP(rec, req)
+		if rec.Code != c.want {
+			t.Errorf("%s %s: status %d, want %d", c.method, c.path, rec.Code, c.want)
+		}
+		if c.want == http.StatusMethodNotAllowed {
+			if allow := rec.Header().Get("Allow"); !strings.Contains(allow, "GET") || !strings.Contains(allow, "POST") {
+				t.Errorf("%s %s: Allow = %q, want GET and POST", c.method, c.path, allow)
+			}
+		}
+	}
+}

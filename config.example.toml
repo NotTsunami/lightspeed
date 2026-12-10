@@ -1,0 +1,137 @@
+# Lightspeed configuration. Copy to config.toml and fill in your values.
+
+[twitch]
+username = "mybotname"   # the bot account's login
+channel = "mychannel"
+# Skip moderation and commands during a shared-chat session. Your own viewers
+# still earn watch time; viewers from the other channels don't.
+ignore_shared_chat = false
+
+[auth]
+# Required. Create an app at https://dev.twitch.tv/console/apps with Client Type
+# "Public" (redirect URL http://localhost), paste its Client ID here, and run
+# `lightspeed --auth`. Run it again if the bot sits unused for over 30 days.
+client_id = ""
+scopes = []   # empty uses the default set
+# Token caches are encrypted with DPAPI on Windows (mode 0600 plaintext
+# elsewhere).
+token_path = "tokens.json"
+# Optional token from the channel owner, for subscriber events and the stimulus
+# redeem: run `lightspeed --auth-broadcaster` while logged in as the broadcaster.
+# Not needed when the bot is the broadcaster's own account.
+broadcaster_token_path = "tokens.broadcaster.json"
+
+[database]
+path = "lightspeed.db"
+
+[commands]
+prefix = "!"
+
+# Built-in commands to turn off, by name (disabling one disables its aliases):
+# ping, points, gamble, duel, accept, decline, leaderboard, give, addpoints,
+# uptime, followage, watchtime, commands, 8ball, stats, so.
+# disabled = ["gamble", "duel"]
+
+# Text commands. Placeholders: {user} {channel} {count} (a persistent counter).
+# [[commands.custom]]
+# name = "discord"
+# response = "Join the Discord: https://discord.gg/example"
+# cooldown_seconds = 10
+# mod_only = false
+#
+# [[commands.custom]]
+# name = "hugs"
+# response = "{user} has given out {count} hugs!"
+
+# Recurring messages, posted only while live.
+# [[timers]]
+# name = "socials"
+# interval_seconds = 1800
+# message = "Follow on socials! Type !socials for links."
+
+[loyalty]
+# Switches the whole points economy, including gamble and duel. To turn off one
+# command, list it in [commands].disabled.
+enabled = true
+interval_seconds = 300
+points_per_interval = 10
+sub_multiplier = 2.0
+follower_multiplier = 1.5
+currency_name = "points"
+# Logins that never earn or receive points. The bot itself and sery_bot,
+# streamelements, nightbot and streamlabs are always excluded.
+blocked_users = []
+earn_while_offline = false
+
+[shoutout]
+# !so <@user> is mod-only. Placeholders: {user} {login} {game} {title} {channel}.
+enabled = true
+message = "📣 go show some love to {user} at https://twitch.tv/{login}. They were last streaming {game}!"
+# Also fire Twitch's shoutout card (bot must be a mod; live only; one every 2
+# minutes). The chat message posts either way.
+native = true
+auto_on_raid = true
+min_raid_viewers = 1
+
+[gamble]
+win_chance = 0.5             # 0 to 1
+payout_multiplier = 2.0      # a win pays wager * this
+cooldown_seconds = 10
+min_wager = 1
+max_wager = 0                # 0 = no cap
+# Placeholders: {user} {amount} {wager} {balance} {currency}. Blank uses the
+# default.
+win_message = "🎉 you won {amount} {currency}! balance: {balance}."
+lose_message = "💀 you lost {amount} {currency}. balance: {balance}."
+
+[duel]
+cooldown_seconds = 30        # per challenger
+min_wager = 1
+max_wager = 0                # 0 = no cap
+accept_seconds = 60          # how long a challenge stays open
+# Placeholders: {winner} {loser} {amount} {currency}. Blank uses the default.
+win_message = "🪙 the coin flips… @{winner} beats @{loser} and takes {amount} {currency}! 🏆"
+
+[fun]
+enabled = true
+# !8ball answers. Empty uses the classic set.
+# eightball_responses = ["It is certain.", "Ask again later.", "Don't count on it."]
+
+[filters]
+enabled = true
+profanity_action = "delete"  # delete | timeout | warn
+# Must be 1 to 1209600 (14 days); Twitch treats 0 as a permanent ban.
+timeout_seconds = 600
+blocked_words = []
+blocked_patterns = []        # Go regular expressions; (?i) ignores case
+# Presets: profanity, ascii_spam (symbol walls), caps_spam (shouting),
+# repeated_chars (floods), link_spam (URLs).
+presets = []
+
+[events]
+# Blank a message to silence that alert. Placeholders:
+#   all       {user} {channel}
+#   resub     {months}
+#   giftsub   {count}
+#   raid      {viewers}
+enabled = true
+sub_message     = "🎉 thanks for subscribing, @{user}! welcome aboard."
+resub_message   = "🎉 @{user} resubscribed for {months} months. Thank you!"
+giftsub_message = "🎁 @{user} gifted {count} sub(s)! 💜"
+follow_message  = "💜 thanks for the follow, @{user}!"
+raid_message    = "🚀 @{user} raided with {viewers} viewer(s). Welcome, raiders!"
+
+[stimulus]
+# A channel-point reward that grants `points` to everyone in chat. The bot
+# creates the reward and marks each redemption fulfilled, or refunds it if the
+# grant fails. Needs loyalty and the broadcaster token. Off by default, since
+# enabling it creates a reward on your channel.
+enabled = false
+# Identifies the reward across restarts; renaming it makes a new one. A reward
+# with this title made by another app can't be managed, so rename or delete it.
+reward_title = "Stimmy"
+prompt = "Drop a stimulus: grant points to everyone watching right now."
+cost = 1500                  # used only when the reward is created
+points = 150000              # per viewer
+# Placeholders: {user} {points} {channel}.
+message = "Stimmy applied HOLD, thank @{user}"

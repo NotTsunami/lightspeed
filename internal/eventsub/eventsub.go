@@ -1,0 +1,468 @@
+// Package eventsub is a Twitch EventSub WebSocket client: it subscribes on
+// connect, dispatches notifications, and handles keepalives, reconnects, and
+// drops.
+package eventsub
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"runtime/debug"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"go.uber.org/zap"
+)
+
+// DefaultURL is Twitch's EventSub WebSocket endpoint.
+const DefaultURL = "wss://eventsub.wss.twitch.tv/ws"
+
+// Subscriber creates EventSub subscriptions (the Helix client).
+type Subscriber interface {
+	Subscribe(ctx context.Context, subType, version string, condition map[string]string, sessionID string) error
+}
+
+// SubSpec describes one subscription to register on connect.
+type SubSpec struct {
+	Type      string
+	Version   string
+	Condition map[string]string
+}
+
+// Event is a notification, reduced to the fields the bot uses.
+type Event struct {
+	Type      string // subscription type, e.g. "channel.subscribe"
+	UserID    string
+	UserLogin string
+	UserName  string
+
+	CumulativeMonths int    // resub total months (channel.subscription.message)
+	Total            int    // gifted subs (channel.subscription.gift)
+	Message          string // chat text (channel.chat.message)
+	IsGift           bool   // channel.subscribe for a gift recipient
+
+	FromBroadcasterLogin string
+	FromBroadcasterName  string
+	Viewers              int
+
+	// Channel-point redemptions.
+	RedemptionID string
+	RewardID     string
+
+	// Chat (channel.chat.message): the User fields are the chatter.
+	BroadcasterID string
+	MessageID     string
+	Badges        map[string]int // set -> version, e.g. "subscriber" -> 12
+	// SourceBroadcasterID is set for messages from another shared-chat channel.
+	SourceBroadcasterID string
+}
+
+type Handler func(Event)
+
+// Client is an EventSub WebSocket consumer.
+type Client struct {
+	url        string
+	subscriber Subscriber
+	specs      []SubSpec
+	handler    Handler
+	log        *zap.SugaredLogger
+
+	// seen drops redelivered notifications: Twitch delivers at least once.
+	seen dedupe
+
+	// handlerMu serializes the handler during a reconnect handoff, when two
+	// connections deliver at once.
+	handlerMu sync.Mutex
+}
+
+// New builds a Client; an empty url means DefaultURL.
+func New(url string, subscriber Subscriber, specs []SubSpec, handler Handler) *Client {
+	if url == "" {
+		url = DefaultURL
+	}
+	return &Client{
+		url:        url,
+		subscriber: subscriber,
+		specs:      specs,
+		handler:    handler,
+		log:        zap.S().Named("eventsub"),
+		seen:       dedupe{ttl: dedupeTTL},
+	}
+}
+
+// Named labels the client's log lines with a session name.
+func (c *Client) Named(name string) *Client {
+	c.log = zap.S().Named("eventsub").With("session", name)
+	return c
+}
+
+// Reconnect backoff after a drop.
+const (
+	minBackoff = time.Second
+	maxBackoff = 30 * time.Second
+)
+
+// Run keeps a connection up until ctx is cancelled.
+func (c *Client) Run(ctx context.Context) error {
+	url := c.url
+	backoff := minBackoff
+	var prev *websocket.Conn // still draining during a handoff
+	for {
+		if ctx.Err() != nil {
+			if prev != nil {
+				prev.CloseNow()
+			}
+			return ctx.Err()
+		}
+		res := c.session(ctx, url, prev)
+		prev = nil // session closes it
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if res.reconnectURL != "" {
+			// Twitch asked us to move: no backoff, and the old connection keeps
+			// delivering until the new one is welcomed.
+			c.log.Infow("reconnecting at Twitch's request")
+			url, prev, backoff = res.reconnectURL, res.handoff, minBackoff
+			continue
+		}
+		if res.welcomed {
+			backoff = minBackoff
+		}
+		c.log.Warnw("disconnected; will retry", "err", res.err, "retry_in", backoff)
+		url = c.url
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(backoff):
+		}
+		backoff = min(backoff*2, maxBackoff)
+	}
+}
+
+// envelope is an EventSub message frame.
+type envelope struct {
+	Metadata struct {
+		MessageID        string `json:"message_id"`
+		MessageType      string `json:"message_type"`
+		SubscriptionType string `json:"subscription_type"`
+	} `json:"metadata"`
+	Payload json.RawMessage `json:"payload"`
+}
+
+type sessionPayload struct {
+	Session struct {
+		ID                      string `json:"id"`
+		KeepaliveTimeoutSeconds int    `json:"keepalive_timeout_seconds"`
+		ReconnectURL            string `json:"reconnect_url"`
+		Status                  string `json:"status"`
+	} `json:"session"`
+}
+
+// sessionResult reports how a connection ended.
+type sessionResult struct {
+	reconnectURL string          // set when Twitch asked us to move
+	handoff      *websocket.Conn // the old connection, still draining
+	welcomed     bool
+	err          error
+}
+
+// session runs one connection. prev, after a session_reconnect, is the
+// connection being replaced: it is closed once this one is welcomed, and
+// subscriptions carry over rather than being re-created.
+func (c *Client) session(ctx context.Context, url string, prev *websocket.Conn) (res sessionResult) {
+	defer func() {
+		if prev != nil {
+			prev.CloseNow()
+		}
+	}()
+
+	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	conn, _, err := websocket.Dial(dialCtx, url, nil)
+	cancel()
+	if err != nil {
+		res.err = fmt.Errorf("dial: %w", err)
+		return res
+	}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			conn.CloseNow()
+		}
+	}()
+	// Frames can exceed the default 32 KiB limit.
+	conn.SetReadLimit(1 << 20)
+
+	// The welcome sets the real keepalive.
+	keepalive := 30 * time.Second
+
+	for {
+		readCtx, cancelRead := context.WithTimeout(ctx, keepalive+10*time.Second)
+		_, data, rerr := conn.Read(readCtx)
+		cancelRead()
+		if rerr != nil {
+			res.err = describeReadError(rerr)
+			return res
+		}
+
+		var env envelope
+		if err := json.Unmarshal(data, &env); err != nil {
+			c.log.Debugw("ignoring malformed frame", "err", err)
+			continue
+		}
+
+		switch env.Metadata.MessageType {
+		case "session_welcome":
+			var sp sessionPayload
+			if err := json.Unmarshal(env.Payload, &sp); err != nil {
+				res.err = fmt.Errorf("welcome: %w", err)
+				return res
+			}
+			if sp.Session.KeepaliveTimeoutSeconds > 0 {
+				keepalive = time.Duration(sp.Session.KeepaliveTimeoutSeconds) * time.Second
+			}
+			if res.welcomed {
+				continue
+			}
+			res.welcomed = true
+			if prev != nil {
+				prev.CloseNow()
+				prev = nil
+				c.log.Infow("reconnected", "session_id", sp.Session.ID)
+			} else {
+				c.log.Infow("connected", "session_id", sp.Session.ID)
+				c.registerSubs(ctx, sp.Session.ID)
+			}
+
+		case "session_keepalive":
+
+		case "session_reconnect":
+			var sp sessionPayload
+			if err := json.Unmarshal(env.Payload, &sp); err != nil || sp.Session.ReconnectURL == "" {
+				res.err = fmt.Errorf("reconnect message without a usable URL: %v", err)
+				return res
+			}
+			// Twitch may still deliver on this connection until the new one is
+			// welcomed, so keep reading it.
+			handedOff = true
+			go c.drain(ctx, conn)
+			res.reconnectURL, res.handoff = sp.Session.ReconnectURL, conn
+			return res
+
+		default:
+			c.handleFrame(env)
+		}
+	}
+}
+
+// drain delivers notifications from a connection being replaced until it
+// closes, or for at most a minute.
+func (c *Client) drain(ctx context.Context, conn *websocket.Conn) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	defer conn.CloseNow()
+	for {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			return
+		}
+		var env envelope
+		if json.Unmarshal(data, &env) == nil {
+			c.handleFrame(env)
+		}
+	}
+}
+
+// handleFrame handles frames from a live or draining connection.
+func (c *Client) handleFrame(env envelope) {
+	switch env.Metadata.MessageType {
+	case "notification":
+		if !c.seen.firstSeen(env.Metadata.MessageID, time.Now()) {
+			c.log.Debugw("skipped duplicate notification", "type", env.Metadata.SubscriptionType, "message_id", env.Metadata.MessageID)
+			return
+		}
+		c.dispatch(env.Metadata.SubscriptionType, env.Payload)
+
+	case "revocation":
+		c.log.Warnw("subscription revoked by Twitch", "type", env.Metadata.SubscriptionType)
+
+	case "session_keepalive", "session_welcome", "session_reconnect":
+
+	default:
+		c.log.Debugw("ignoring unknown message", "type", env.Metadata.MessageType)
+	}
+}
+
+// twitchCloseReasons explains EventSub's close codes.
+var twitchCloseReasons = map[websocket.StatusCode]string{
+	4000: "Twitch internal server error",
+	4001: "client sent inbound traffic",
+	4002: "client failed ping-pong",
+	4003: "connection unused (no subscription created in time)",
+	4004: "reconnect grace time expired",
+	4005: "network timeout",
+	4006: "network error",
+	4007: "invalid reconnect URL",
+}
+
+// describeReadError says why a connection ended.
+func describeReadError(err error) error {
+	code := websocket.CloseStatus(err)
+	if code == -1 {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return errors.New("no message or keepalive from Twitch within the keepalive window")
+		}
+		return fmt.Errorf("read: %w", err)
+	}
+	if reason, ok := twitchCloseReasons[code]; ok {
+		return fmt.Errorf("closed by Twitch: %s (%d)", reason, int(code))
+	}
+	return fmt.Errorf("closed by Twitch with status %d: %w", int(code), err)
+}
+
+// dedupeTTL is how long message IDs are remembered; Twitch's retries fall well
+// inside it.
+const dedupeTTL = 10 * time.Minute
+
+// dedupe remembers recently seen message IDs.
+type dedupe struct {
+	ttl       time.Duration
+	mu        sync.Mutex
+	seen      map[string]time.Time
+	nextSweep time.Time
+}
+
+// firstSeen records id and reports whether it is new. An empty id is always new.
+func (d *dedupe) firstSeen(id string, now time.Time) bool {
+	if id == "" {
+		return true
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.seen == nil {
+		d.seen = make(map[string]time.Time)
+	}
+	if now.After(d.nextSweep) {
+		for k, t := range d.seen {
+			if now.Sub(t) > d.ttl {
+				delete(d.seen, k)
+			}
+		}
+		d.nextSweep = now.Add(d.ttl)
+	}
+	if t, ok := d.seen[id]; ok && now.Sub(t) <= d.ttl {
+		return false
+	}
+	d.seen[id] = now
+	return true
+}
+
+func (c *Client) registerSubs(ctx context.Context, sessionID string) {
+	ok := make([]string, 0, len(c.specs))
+	for _, s := range c.specs {
+		subCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		err := c.subscriber.Subscribe(subCtx, s.Type, s.Version, s.Condition, sessionID)
+		cancel()
+		if err != nil {
+			c.log.Errorw("could not subscribe", "type", s.Type, "err", err)
+			continue
+		}
+		ok = append(ok, s.Type)
+	}
+	if len(ok) > 0 {
+		c.log.Infow("subscribed", "events", strings.Join(ok, ","))
+	} else if len(c.specs) > 0 {
+		c.log.Errorw("no subscriptions succeeded; Twitch will close this session and it will be retried")
+	}
+}
+
+// eventEnvelope is the union of the notification payloads we subscribe to.
+type eventEnvelope struct {
+	Event struct {
+		UserID    string `json:"user_id"`
+		UserLogin string `json:"user_login"`
+		UserName  string `json:"user_name"`
+
+		CumulativeMonths int  `json:"cumulative_months"`
+		Total            int  `json:"total"`
+		IsGift           bool `json:"is_gift"`
+		Message          struct {
+			Text string `json:"text"`
+		} `json:"message"`
+
+		FromBroadcasterUserLogin string `json:"from_broadcaster_user_login"`
+		FromBroadcasterUserName  string `json:"from_broadcaster_user_name"`
+		Viewers                  int    `json:"viewers"`
+
+		// Redemptions: ID is the redemption's, the reward is nested.
+		ID     string `json:"id"`
+		Reward struct {
+			ID string `json:"id"`
+		} `json:"reward"`
+
+		// channel.chat.message
+		BroadcasterUserID string `json:"broadcaster_user_id"`
+		ChatterUserID     string `json:"chatter_user_id"`
+		ChatterUserLogin  string `json:"chatter_user_login"`
+		ChatterUserName   string `json:"chatter_user_name"`
+		MessageID         string `json:"message_id"`
+		Badges            []struct {
+			SetID string `json:"set_id"`
+			ID    string `json:"id"`
+		} `json:"badges"`
+		SourceBroadcasterUserID *string `json:"source_broadcaster_user_id"`
+	} `json:"event"`
+}
+
+func (c *Client) dispatch(subType string, payload json.RawMessage) {
+	var ee eventEnvelope
+	if err := json.Unmarshal(payload, &ee); err != nil {
+		c.log.Warnw("could not decode notification", "type", subType, "err", err)
+		return
+	}
+	c.handlerMu.Lock()
+	defer c.handlerMu.Unlock()
+	// A panic in one event must not take the connection down.
+	defer func() {
+		if r := recover(); r != nil {
+			c.log.Errorw("event handler panicked", "type", subType, "panic", r)
+			c.log.Debugw("panic stack", "stack", string(debug.Stack()))
+		}
+	}()
+	e := &ee.Event
+	ev := Event{
+		Type:                 subType,
+		UserID:               e.UserID,
+		UserLogin:            e.UserLogin,
+		UserName:             e.UserName,
+		CumulativeMonths:     e.CumulativeMonths,
+		Total:                e.Total,
+		IsGift:               e.IsGift,
+		Message:              e.Message.Text,
+		FromBroadcasterLogin: e.FromBroadcasterUserLogin,
+		FromBroadcasterName:  e.FromBroadcasterUserName,
+		Viewers:              e.Viewers,
+		RedemptionID:         e.ID,
+		RewardID:             e.Reward.ID,
+		BroadcasterID:        e.BroadcasterUserID,
+		MessageID:            e.MessageID,
+	}
+	if e.ChatterUserID != "" {
+		ev.UserID, ev.UserLogin, ev.UserName = e.ChatterUserID, e.ChatterUserLogin, e.ChatterUserName
+	}
+	if e.SourceBroadcasterUserID != nil {
+		ev.SourceBroadcasterID = *e.SourceBroadcasterUserID
+	}
+	if len(e.Badges) > 0 {
+		ev.Badges = make(map[string]int, len(e.Badges))
+		for _, b := range e.Badges {
+			v, _ := strconv.Atoi(b.ID)
+			ev.Badges[b.SetID] = v
+		}
+	}
+	c.handler(ev)
+}

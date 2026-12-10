@@ -1,0 +1,316 @@
+package store
+
+import (
+	"fmt"
+	"math"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+)
+
+// TestAddPointsSaturates verifies a balance near the int64 ceiling pins at
+// MaxInt64 instead of wrapping to a negative number.
+func TestAddPointsSaturates(t *testing.T) {
+	for _, tc := range []struct{ a, b, want int64 }{
+		{math.MaxInt64 - 5, 10, math.MaxInt64},  // positive overflow pins high
+		{math.MaxInt64, 1, math.MaxInt64},       // already at ceiling
+		{math.MinInt64 + 5, -10, math.MinInt64}, // negative overflow pins low
+		{100, -30, 70},                          // ordinary add, no saturation
+	} {
+		if got := addSat(tc.a, tc.b); got != tc.want {
+			t.Errorf("addSat(%d, %d) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
+	}
+
+	st := openTemp(t)
+	st.AddPoints("u", "login", math.MaxInt64)
+	if got := st.AddPoints("u", "login", 1_000_000); got != math.MaxInt64 {
+		t.Fatalf("balance = %d, want MaxInt64 (%d)", got, int64(math.MaxInt64))
+	}
+}
+
+func openTemp(t *testing.T) *Store {
+	t.Helper()
+	st, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return st
+}
+
+// TestConcurrentAddPoints runs the cache-miss path (which drops the lock) under
+// contention: no deadlock, no lost increments.
+func TestConcurrentAddPoints(t *testing.T) {
+	st := openTemp(t)
+
+	const (
+		users      = 20
+		goroutines = 8
+		perG       = 500
+	)
+	var wg sync.WaitGroup
+	for range goroutines {
+		wg.Go(func() {
+			for i := range perG {
+				id := string(rune('a' + i%users))
+				st.AddPoints(id, "login", 1)
+			}
+		})
+	}
+	wg.Wait()
+
+	var total int64
+	for i := range users {
+		total += st.Get(string(rune('a'+i)), "").Points
+	}
+	if want := int64(goroutines * perG); total != want {
+		t.Fatalf("total points = %d, want %d", total, want)
+	}
+}
+
+// TestPersistenceRoundTrip reloads a flushed user into a fresh cache.
+func TestPersistenceRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rt.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	st.AddPoints("u1", "alice", 42)
+	st.SetSub("u1", "alice", true)
+	if err := st.Close(); err != nil { // Close flushes
+		t.Fatalf("close: %v", err)
+	}
+
+	st2, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer st2.Close()
+	u := st2.Get("u1", "")
+	if u.Points != 42 || !u.IsSub || u.Login != "alice" {
+		t.Fatalf("reloaded user = %+v, want points=42 sub=true login=alice", u)
+	}
+}
+
+// TestAwardPersistsWatchTime: Award credits watch time and points, sees the
+// user's current state, and watch time survives a restart.
+func TestAwardPersistsWatchTime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "award.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	st.SetSub("u1", "alice", true)
+	points := func(u User) int64 {
+		if u.IsSub {
+			return 20
+		}
+		return 10
+	}
+	st.Award("u1", "alice", 5*time.Minute, points)
+	if bal := st.Award("u1", "alice", 5*time.Minute, points); bal != 40 {
+		t.Fatalf("balance = %d, want 40 (sub rate twice)", bal)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	st2, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer st2.Close()
+	if u := st2.Get("u1", ""); u.WatchSeconds != 600 || u.Points != 40 {
+		t.Fatalf("reloaded user = %+v, want watch=600 points=40", u)
+	}
+}
+
+// TestTryWagerAtomic confirms a wager is only deducted when affordable.
+func TestTryWagerAtomic(t *testing.T) {
+	st := openTemp(t)
+	st.AddPoints("u", "u", 100)
+
+	if bal, ok := st.TryWager("u", "u", 150); ok || bal != 100 {
+		t.Fatalf("overdraw allowed: ok=%v bal=%d", ok, bal)
+	}
+	if bal, ok := st.TryWager("u", "u", 60); !ok || bal != 40 {
+		t.Fatalf("valid wager failed: ok=%v bal=%d", ok, bal)
+	}
+}
+
+// TestTransfer covers the happy path plus the three rejection cases:
+// insufficient funds, non-positive amount, and self-transfer.
+func TestTransfer(t *testing.T) {
+	st := openTemp(t)
+	st.AddPoints("a", "alice", 100)
+	st.AddPoints("b", "bob", 10)
+
+	if bal, ok := st.Transfer("a", "alice", "b", "bob", 30); !ok || bal != 70 {
+		t.Fatalf("transfer failed: ok=%v bal=%d", ok, bal)
+	}
+	if got := st.Get("b", "bob").Points; got != 40 {
+		t.Fatalf("recipient balance = %d, want 40", got)
+	}
+	if bal, ok := st.Transfer("a", "alice", "b", "bob", 1000); ok || bal != 70 {
+		t.Fatalf("overdraw allowed: ok=%v bal=%d", ok, bal)
+	}
+	if _, ok := st.Transfer("a", "alice", "b", "bob", 0); ok {
+		t.Fatalf("non-positive transfer allowed")
+	}
+	if _, ok := st.Transfer("a", "alice", "a", "alice", 5); ok {
+		t.Fatalf("self-transfer allowed")
+	}
+
+	// A transfer that would push the recipient past MaxInt64 is rejected
+	// outright, leaving both balances untouched.
+	st.AddPoints("rich", "rich", math.MaxInt64)
+	if bal, ok := st.Transfer("a", "alice", "rich", "rich", 50); ok || bal != 70 {
+		t.Fatalf("recipient overflow allowed: ok=%v bal=%d", ok, bal)
+	}
+	if got := st.Get("rich", "rich").Points; got != math.MaxInt64 {
+		t.Fatalf("recipient balance mutated on rejected transfer = %d", got)
+	}
+}
+
+// TestGetByLogin resolves a flushed user by login and reports absence cleanly.
+func TestGetByLogin(t *testing.T) {
+	st := openTemp(t)
+	st.AddPoints("u1", "alice", 5)
+
+	u, ok := st.GetByLogin("alice")
+	if !ok || u.ID != "u1" || u.Points != 5 {
+		t.Fatalf("GetByLogin = %+v ok=%v, want id=u1 points=5", u, ok)
+	}
+	if _, ok := st.GetByLogin("nobody"); ok {
+		t.Fatalf("GetByLogin returned a missing user")
+	}
+}
+
+// TestIncrCounter verifies counters start at 1 and persist per name.
+func TestIncrCounter(t *testing.T) {
+	st := openTemp(t)
+	for want := int64(1); want <= 3; want++ {
+		got, err := st.IncrCounter("hugs")
+		if err != nil || got != want {
+			t.Fatalf("IncrCounter #%d = %d err=%v, want %d", want, got, err, want)
+		}
+	}
+	if got, _ := st.IncrCounter("kisses"); got != 1 {
+		t.Fatalf("independent counter = %d, want 1", got)
+	}
+}
+
+func TestGambleLogIsFlushed(t *testing.T) {
+	st := openTemp(t)
+	st.AddPoints("u1", "gambler", 100)
+	if _, ok := st.TryWager("u1", "gambler", 10); !ok {
+		t.Fatal("wager rejected")
+	}
+	st.SettleWager("u1", 10, 20, true)
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM gamble_log WHERE user_id = 'u1' AND won = 1 AND delta = 10`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("gamble_log rows = %d, want 1", n)
+	}
+}
+
+func TestFailedFlushIsRetried(t *testing.T) {
+	st := openTemp(t)
+	st.AddPoints("u1", "keeper", 42)
+	if _, err := st.db.Exec(`DROP TABLE users`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Flush(); err == nil {
+		t.Fatal("expected flush to fail with the users table missing")
+	}
+	if _, err := st.db.Exec(schema); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Flush(); err != nil {
+		t.Fatalf("retry flush: %v", err)
+	}
+	u, ok := st.GetByLogin("keeper")
+	if !ok || u.Points != 42 {
+		t.Fatalf("after retry got %+v ok=%v, want 42 points persisted", u, ok)
+	}
+}
+
+func TestTrimEvictsIdleCleanUsers(t *testing.T) {
+	st := openTemp(t)
+	for i := range 300 { // a raid's worth of one-time chatters
+		st.MarkSeen(fmt.Sprintf("raider%d", i), fmt.Sprintf("raider%d", i), false, false)
+	}
+	st.AddPoints("regular", "regular", 50)
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	st.AddPoints("pending", "pending", 7) // unsaved: must survive any trim
+
+	later := time.Now().Add(time.Hour)
+	st.Get("regular", "regular") // touched just now...
+	st.mu.Lock()
+	st.cache["regular"].touched = later // ...and again "in the future", so it's not idle
+	st.mu.Unlock()
+
+	if n := st.Trim(later, 30*time.Minute, 0); n != 300 {
+		t.Fatalf("evicted %d, want the 300 idle raiders", n)
+	}
+	if got := st.CacheSize(); got != 2 {
+		t.Fatalf("cache size = %d, want 2 (regular + pending)", got)
+	}
+	// Evicted users reload from disk with their data intact.
+	if u := st.Get("raider5", ""); u.Login != "raider5" || u.LastSeen == 0 {
+		t.Fatalf("reloaded raider = %+v", u)
+	}
+	if u := st.Get("pending", ""); u.Points != 7 {
+		t.Fatalf("unsaved user lost its points: %+v", u)
+	}
+}
+
+func TestTrimCapsCacheSize(t *testing.T) {
+	st := openTemp(t)
+	for i := range 50 {
+		st.MarkSeen(fmt.Sprintf("u%d", i), fmt.Sprintf("u%d", i), false, false)
+	}
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	st.Trim(time.Now(), time.Hour, 20)
+	if got := st.CacheSize(); got != 20 {
+		t.Fatalf("cache size = %d, want 20", got)
+	}
+}
+
+func TestGambleStats(t *testing.T) {
+	st := openTemp(t)
+	st.AddPoints("g", "gambler", 1000)
+	play := func(wager, payout int64, won bool) {
+		if _, ok := st.TryWager("g", "gambler", wager); !ok {
+			t.Fatal("wager rejected")
+		}
+		st.SettleWager("g", wager, payout, won)
+	}
+	play(100, 200, true) // +100
+	play(50, 0, false)   // -50
+	play(300, 600, true) // +300
+	play(10, 20, true)   // +10
+
+	s, err := st.GambleStats("g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := GambleStats{Bets: 4, Wins: 3, Net: 360, Wagered: 460, BiggestWin: 300, BiggestLoss: 50, Streak: 2}
+	if s != want {
+		t.Fatalf("stats = %+v, want %+v", s, want)
+	}
+	if none, err := st.GambleStats("nobody"); err != nil || none.Bets != 0 {
+		t.Fatalf("empty stats = %+v, %v", none, err)
+	}
+}
