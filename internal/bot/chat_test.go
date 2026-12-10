@@ -386,3 +386,21 @@ func TestWarnRepliesThrottled(t *testing.T) {
 		t.Fatalf("another chatter's warning = %q", got)
 	}
 }
+
+// TestLeadModeratorIsPrivileged: a lead moderator's badge replaces the
+// moderator badge, and must carry the same rights.
+func TestLeadModeratorIsPrivileged(t *testing.T) {
+	b, st, _ := pipelineBot(t, func(c *config.Config) {
+		c.Filters = config.FiltersConfig{Enabled: true, ProfanityAction: "warn", BlockedWords: []string{"badword"}}
+	})
+	lead := map[string]int{"lead_moderator": 1}
+	st.AddPoints("1", "target", 10)
+
+	b.HandleEvent(chatEvent("5", "leadmod", "badword", lead))
+	noLine(t, b) // exempt from filters
+
+	b.HandleEvent(chatEvent("5", "leadmod", "!addpoints @target 50", lead))
+	if got := nextLine(t, b); !strings.Contains(got, "added 50 points to @target") {
+		t.Fatalf("lead mod addpoints reply = %q", got)
+	}
+}

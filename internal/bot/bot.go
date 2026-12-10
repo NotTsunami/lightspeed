@@ -652,6 +652,8 @@ func hasAnyBadge(badges map[string]int, names ...string) bool {
 	return false
 }
 
+// isPrivileged reports whether the chatter moderates the channel. A lead
+// moderator's badge replaces the moderator badge rather than joining it.
 func isPrivileged(badges map[string]int) bool {
-	return hasAnyBadge(badges, "broadcaster", "moderator")
+	return hasAnyBadge(badges, "broadcaster", "moderator", "lead_moderator")
 }
