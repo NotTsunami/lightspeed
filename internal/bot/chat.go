@@ -36,7 +36,13 @@ type ChatSender interface {
 
 // handleChat runs a channel.chat.message event through the pipeline.
 func (b *Bot) handleChat(ev eventsub.Event) {
-	// EventSub also delivers the bot's own messages.
+	// EventSub also delivers the bot's own messages, whose badges show its
+	// standing in the channel (and so its rate limit). A shared-chat message
+	// sent from another channel is skipped.
+	if ev.UserID != "" && ev.UserID == b.botID &&
+		(ev.SourceBroadcasterID == "" || ev.SourceBroadcasterID == b.broadcasterID) {
+		b.noteOwnBadges(ev.Badges)
+	}
 	if ev.UserID == "" || (ev.UserID == b.botID && b.isOwnMessage(ev.Message)) {
 		return
 	}

@@ -37,8 +37,10 @@ lists what is available.
 - A lock file next to the database keeps a second copy of the bot from running
   against it.
 - Helix calls and moderation run off the message pipeline.
-- Outbound chat stays under Twitch's 100 messages per 30 seconds. Lines over
-  budget wait in a 256-line queue, and are dropped once it is full.
+- Outbound chat stays under Twitch's limits: 100 messages per 30 seconds while
+  the bot is the broadcaster, a moderator or a VIP (read from the badges on its
+  own messages), and 20 otherwise. Lines over budget wait in a 256-line queue,
+  and are dropped once it is full.
 
 ## Security
 

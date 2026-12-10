@@ -69,6 +69,9 @@ type Bot struct {
 
 	live       atomic.Bool
 	sharedChat atomic.Bool
+	// elevated is whether the bot is the broadcaster, a moderator or a VIP,
+	// which sets its chat rate limit.
+	elevated atomic.Bool
 
 	// Set by SetStimulus; an empty stimulusReward ignores redemptions.
 	redemptions    RedemptionManager
@@ -148,6 +151,7 @@ func New(cfg *config.Config, st *store.Store, fe *filters.Engine, lm *loyalty.Ma
 	}
 	if d.BotID != "" && d.BotID == d.BroadcasterID {
 		b.ownSent = newCooldowns()
+		b.elevated.Store(true)
 	}
 	if lm != nil {
 		lm.SetLiveCheck(b.Live)
@@ -177,25 +181,56 @@ func (b *Bot) Run(ctx context.Context) error {
 	return nil
 }
 
-// Twitch allows a modded account 100 messages per 30 seconds; going over risks
-// an account-wide send block. The bucket stays under that.
+// Twitch allows 100 messages per 30 seconds from an account that is the
+// broadcaster, a moderator or a VIP in the channel, and 20 from any other;
+// going over risks an account-wide send block. The buckets stay under those.
 const (
-	sendBurst  = 90
-	sendWindow = 30 * time.Second
+	sendBurstElevated = 90
+	sendBurstRegular  = 18
+	sendWindow        = 30 * time.Second
 )
+
+// sendBurst is the bucket size for the bot's current standing in the channel.
+// Until the bot's own messages show a moderator or VIP badge, it assumes none.
+func (b *Bot) sendBurst() int {
+	if b.elevated.Load() {
+		return sendBurstElevated
+	}
+	return sendBurstRegular
+}
+
+// noteOwnBadges records the bot's standing from the badges on one of its own
+// chat messages, so a demotion (or a missing /mod) slows the sender down.
+func (b *Bot) noteOwnBadges(badges map[string]int) {
+	elevated := b.botID == b.broadcasterID ||
+		hasAnyBadge(badges, "broadcaster", "moderator", "lead_moderator", "vip")
+	if b.elevated.Swap(elevated) != elevated {
+		if elevated {
+			log().Infow("bot is a moderator or VIP; sending at up to 100 messages per 30 seconds")
+		} else {
+			log().Warnw("bot is not a moderator or VIP in the channel; sending at up to 20 messages per 30 seconds")
+		}
+	}
+}
 
 // runSender paces outbound chat through a token bucket. It is the only sender,
 // so the bucket needs no lock.
 func (b *Bot) runSender(ctx context.Context) {
-	perToken := sendWindow / sendBurst
-	tokens := float64(sendBurst)
+	burst := b.sendBurst()
+	perToken := sendWindow / time.Duration(burst)
+	tokens := float64(burst)
 	last := time.Now()
 
 	refill := func() {
 		now := time.Now()
+		if nb := b.sendBurst(); nb != burst {
+			// Rescale what is left so a demotion can't spend the larger budget.
+			tokens = tokens * float64(nb) / float64(burst)
+			burst, perToken = nb, sendWindow/time.Duration(nb)
+		}
 		tokens += now.Sub(last).Seconds() / perToken.Seconds()
-		if tokens > float64(sendBurst) {
-			tokens = float64(sendBurst)
+		if tokens > float64(burst) {
+			tokens = float64(burst)
 		}
 		last = now
 	}
