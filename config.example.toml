@@ -1,7 +1,6 @@
 # Lightspeed configuration. Copy to config.toml and fill in your values.
 
 [twitch]
-username = "mybotname"   # the bot account's login
 channel = "mychannel"
 # Skip moderation and commands during a shared-chat session. Your own viewers
 # still earn watch time; viewers from the other channels don't.
@@ -10,15 +9,14 @@ ignore_shared_chat = false
 [auth]
 # Required. Create an app at https://dev.twitch.tv/console/apps with Client Type
 # "Public" (redirect URL http://localhost), paste its Client ID here, and run
-# `lightspeed --auth`. Run it again if the bot sits unused for over 30 days.
+# `lightspeed --auth`. The bot chats as whichever Twitch account approves it: a
+# separate bot account, or your own. Run it again if the bot stops and asks to.
 client_id = ""
-scopes = []   # empty uses the default set
 # Token caches are encrypted with DPAPI on Windows (mode 0600 plaintext
 # elsewhere).
 token_path = "tokens.json"
-# Optional token from the channel owner, for subscriber events and the stimulus
-# redeem: run `lightspeed --auth-broadcaster` while logged in as the broadcaster.
-# Not needed when the bot is the broadcaster's own account.
+# The channel owner's token, needed only for the stimulus redeem: run
+# `lightspeed --auth-broadcaster` while logged in as the channel owner.
 broadcaster_token_path = "tokens.broadcaster.json"
 
 [database]
@@ -53,7 +51,7 @@ prefix = "!"
 # Switches the whole points economy, including gamble and duel. To turn off one
 # command, list it in [commands].disabled.
 enabled = true
-interval_seconds = 300
+interval_seconds = 300       # must be above 0
 points_per_interval = 10
 sub_multiplier = 2.0
 follower_multiplier = 1.5
@@ -102,6 +100,10 @@ enabled = true
 profanity_action = "delete"  # delete | timeout | warn
 # Must be 1 to 1209600 (14 days); Twitch treats 0 as a permanent ban.
 timeout_seconds = 600
+# Words and phrases, matched as whole words: "ass" blocks "ass", "a$$" and
+# "a s s", but not "class". A * matches inside longer words: "scam*" also
+# blocks "scammer", "*coin*" blocks "bitcoins". Case, leetspeak, spaced-out
+# letters and stretched letters ("baaad") are seen through.
 blocked_words = []
 blocked_patterns = []        # Go regular expressions; (?i) ignores case
 # Presets: profanity, ascii_spam (symbol walls), caps_spam (shouting),
@@ -109,7 +111,8 @@ blocked_patterns = []        # Go regular expressions; (?i) ignores case
 presets = []
 
 [events]
-# Blank a message to silence that alert. Placeholders:
+# Blank a message to silence that alert. Each follower is thanked once, and at
+# most five follows a minute are announced. Placeholders:
 #   all       {user} {channel}
 #   resub     {months}
 #   giftsub   {count}
@@ -124,8 +127,9 @@ raid_message    = "🚀 @{user} raided with {viewers} viewer(s). Welcome, raider
 [stimulus]
 # A channel-point reward that grants `points` to everyone in chat. The bot
 # creates the reward and marks each redemption fulfilled, or refunds it if the
-# grant fails. Needs loyalty and the broadcaster token. Off by default, since
-# enabling it creates a reward on your channel.
+# grant fails. Needs loyalty and the channel owner's token (`lightspeed
+# --auth-broadcaster`), even when the bot runs as the channel owner's account.
+# Off by default, since enabling it creates a reward on your channel.
 enabled = false
 # Identifies the reward across restarts; renaming it makes a new one. A reward
 # with this title made by another app can't be managed, so rename or delete it.
