@@ -639,8 +639,9 @@
         </div>
       </div>
       <div class="field">
-        <label>Blocked words <span class="hint">(one per line)</span></label>
+        <label>Blocked words <span class="hint">(one word or phrase per line)</span></label>
         <textarea data-path="Filters.BlockedWords" data-type="lines"></textarea>
+        <span class="hint">Whole words only: <code>ass</code> leaves &ldquo;class&rdquo; alone. A <code>*</code> matches inside words: <code>scam*</code> also blocks &ldquo;scammer&rdquo;.</span>
       </div>
       <div class="field">
         <label>Blocked patterns <span class="hint">(regex, one per line; use (?i) for case-insensitivity)</span></label>

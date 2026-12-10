@@ -1,13 +1,13 @@
 // Package filters is the chat moderation pipeline: blocked words, regex
-// patterns, and presets, with normalization that defeats leetspeak, zero-width
-// characters, and stretched letters.
+// patterns, and presets. Words are matched whole, after undoing leetspeak,
+// zero-width characters, punctuation, spaced-out letters and stretched letters.
 package filters
 
 import (
+	"bytes"
 	"regexp"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/NotTsunami/lightspeed/internal/config"
 )
@@ -30,11 +30,55 @@ type Result struct {
 	TimeoutSeconds int
 }
 
-// wordSet is a group of normalized words sharing one reason.
+// wordSet is a group of blocked entries sharing one reason.
 type wordSet struct {
-	words   []string // matched within each word of the message
-	phrases []string // matched against the whole message
+	entries []entry
 	reason  string
+}
+
+// entry is one blocked word, or a phrase of consecutive words.
+type entry []pattern
+
+// newWordSet parses blocked-word entries. A word matches whole words only;
+// a leading or trailing * lets it sit inside a longer word ("bad*" also
+// matches "badly", "*bad*" matches "forbade"). Entries with nothing left to
+// match are dropped.
+func newWordSet(reason string, words []string) wordSet {
+	ws := wordSet{reason: reason}
+	for _, w := range words {
+		var e entry
+		for _, f := range strings.Fields(w) {
+			p, ok := newPattern(f)
+			if !ok {
+				e = nil
+				break
+			}
+			e = append(e, p)
+		}
+		if len(e) > 0 {
+			ws.entries = append(ws.entries, e)
+		}
+	}
+	return ws
+}
+
+// matches reports whether any entry appears in the message's words.
+func (ws wordSet) matches(toks []token) bool {
+	for _, e := range ws.entries {
+		for i := 0; i+len(e) <= len(toks); i++ {
+			hit := true
+			for k, p := range e {
+				if !p.matches(toks[i+k]) {
+					hit = false
+					break
+				}
+			}
+			if hit {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // heuristic judges the raw message; it backs the non-word presets.
@@ -57,20 +101,7 @@ func New(cfg config.FiltersConfig) *Engine {
 		action:         Action(cfg.ProfanityAction),
 		timeoutSeconds: cfg.TimeoutSeconds,
 	}
-	var user wordSet
-	for _, w := range cfg.BlockedWords {
-		w = strings.TrimSpace(strings.ToLower(w))
-		n := normalize(w)
-		switch {
-		case n == "":
-		case strings.ContainsAny(w, " 	"):
-			user.phrases = append(user.phrases, n)
-		default:
-			user.words = append(user.words, n)
-		}
-	}
-	if len(user.words)+len(user.phrases) > 0 {
-		user.reason = "blocked word"
+	if user := newWordSet("blocked word", cfg.BlockedWords); len(user.entries) > 0 {
 		e.wordSets = append(e.wordSets, user)
 	}
 	// Validation rejects bad patterns; skipping only matters in tests.
@@ -108,56 +139,14 @@ func (e *Engine) Check(message string) Result {
 	}
 
 	if len(e.wordSets) > 0 {
-		targets := matchTargets(message)
-		var whole string // normalized message, computed only for phrases
+		toks := tokenize(message)
 		for _, ws := range e.wordSets {
-			for _, w := range ws.words {
-				for _, t := range targets {
-					if strings.Contains(t, w) {
-						return e.block(ws.reason)
-					}
-				}
-			}
-			if len(ws.phrases) > 0 && whole == "" {
-				whole = normalize(message)
-			}
-			for _, p := range ws.phrases {
-				if strings.Contains(whole, p) {
-					return e.block(ws.reason)
-				}
+			if ws.matches(toks) {
+				return e.block(ws.reason)
 			}
 		}
 	}
 	return Result{}
-}
-
-// matchTargets splits a message into normalized words, matched one at a time
-// so neighbors aren't glued into false hits ("this hit"). Runs of single letters
-// are joined, catching "f u c k".
-func matchTargets(message string) []string {
-	fields := strings.Fields(message)
-	out := make([]string, 0, len(fields))
-	var run strings.Builder
-	flush := func() {
-		if run.Len() > 0 {
-			out = append(out, normalize(run.String()))
-			run.Reset()
-		}
-	}
-	for _, f := range fields {
-		n := normalize(f)
-		switch utf8.RuneCountInString(n) {
-		case 0:
-			// Punctuation is transparent, so "f . u . c . k" still joins.
-		case 1:
-			run.WriteString(n)
-		default:
-			flush()
-			out = append(out, n)
-		}
-	}
-	flush()
-	return out
 }
 
 func (e *Engine) block(reason string) Result {
@@ -169,9 +158,166 @@ func (e *Engine) block(reason string) Result {
 	}
 }
 
-// leet maps common substitutions back to letters.
-func leet(r rune) rune {
-	switch r {
+// token is one word of a message, reduced for matching: lowercase ASCII
+// letters and digits with repeats collapsed, and how long each repeat was.
+// "Baaad!" is chars "bad", counts 1,3,1.
+type token struct {
+	chars  []byte
+	counts []uint8
+}
+
+// stretchRun is how many times a letter must repeat to count as deliberate
+// stretching. Three, because doubled letters are ordinary spelling: matching
+// them loosely would make "god" block "good".
+const stretchRun = 3
+
+// pattern is one blocked word in token form. open marks a * at that end.
+type pattern struct {
+	token
+	openStart, openEnd bool
+}
+
+func newPattern(word string) (pattern, bool) {
+	var p pattern
+	word = strings.ToLower(word)
+	p.openStart = strings.HasPrefix(word, "*")
+	p.openEnd = strings.HasSuffix(word, "*")
+	toks := tokenize(strings.Trim(word, "*"))
+	if len(toks) != 1 {
+		return pattern{}, false
+	}
+	p.token = toks[0]
+	return p, true
+}
+
+// matches reports whether the pattern is the word t, or with an open end, is
+// inside it.
+func (p pattern) matches(t token) bool {
+	n := len(p.chars)
+	for from := 0; from+n <= len(t.chars); from++ {
+		i := bytes.Index(t.chars[from:], p.chars)
+		if i < 0 {
+			return false
+		}
+		from += i
+		if (p.openStart || from == 0) && (p.openEnd || from+n == len(t.chars)) && p.repeatsFit(t, from) {
+			return true
+		}
+		if !p.openStart {
+			return false
+		}
+	}
+	return false
+}
+
+// repeatsFit compares letter repeats where the pattern sits at t.chars[at:].
+// A letter must repeat as often as in the pattern, or be stretched past it
+// ("fuuuck" for "fuck"). At an open end the neighbor may be the same letter,
+// so any longer repeat fits there.
+func (p pattern) repeatsFit(t token, at int) bool {
+	last := len(p.counts) - 1
+	for i, want := range p.counts {
+		have := t.counts[at+i]
+		edge := (i == 0 && p.openStart) || (i == last && p.openEnd)
+		if have != want && !(have > want && (have >= stretchRun || edge)) {
+			return false
+		}
+	}
+	return true
+}
+
+// tokenize splits a message into words for matching. Runs of single letters
+// are joined, catching "f u c k"; a word of nothing but punctuation is
+// transparent, so "f . u . c . k" still joins.
+func tokenize(message string) []token {
+	fields := strings.Fields(message)
+	toks := make([]token, 0, len(fields))
+	// Every output byte comes from at least one input byte, so these never grow
+	// and the tokens can share them.
+	chars := make([]byte, 0, len(message))
+	counts := make([]uint8, 0, len(message))
+	var word, folded []byte
+
+	emit := func() {
+		if len(word) == 0 {
+			return
+		}
+		start := len(chars)
+		// A plain number is not leetspeak: "455" is not "ass".
+		leet := !allDigits(word)
+		for _, c := range word {
+			if leet {
+				c = unleet(c)
+			}
+			if n := len(chars); n > start && chars[n-1] == c {
+				if counts[n-1] < 255 {
+					counts[n-1]++
+				}
+				continue
+			}
+			chars = append(chars, c)
+			counts = append(counts, 1)
+		}
+		toks = append(toks, token{chars: chars[start:len(chars):len(chars)], counts: counts[start:len(counts):len(counts)]})
+		word = word[:0]
+	}
+
+	for _, f := range fields {
+		folded = fold(folded[:0], f)
+		switch len(folded) {
+		case 0:
+		case 1:
+			word = append(word, folded[0]) // extends a run of single letters
+		default:
+			emit()
+			word = append(word, folded...)
+			emit()
+		}
+	}
+	emit()
+	return toks
+}
+
+// fold appends f to dst as lowercase ASCII letters, digits and the leetspeak
+// symbols, dropping everything else. An apostrophe inside a word is kept, so
+// "he'll" is not "hell". A leading @ of a mention, and exclamation marks and
+// quotes at either end, are punctuation rather than leetspeak, and go too.
+func fold(dst []byte, f string) []byte {
+	start := len(dst)
+	for _, r := range f {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '!', r == '@', r == '$', r == '\'':
+			dst = append(dst, byte(r))
+		case r >= 'A' && r <= 'Z':
+			dst = append(dst, byte(r)+('a'-'A'))
+		case r == '\u2019': // typographic apostrophe
+			dst = append(dst, '\'')
+		case r >= 0x80:
+			// Non-ASCII letters that lowercase into ASCII ("K", the Kelvin sign).
+			if l := unicode.ToLower(r); l >= 'a' && l <= 'z' {
+				dst = append(dst, byte(l))
+			}
+		}
+	}
+	w := bytes.Trim(dst[start:], "!'")
+	if len(w) > 1 && w[0] == '@' && w[1] != '@' && w[1] != '$' {
+		w = w[1:]
+	}
+	return append(dst[:start], w...)
+}
+
+func allDigits(w []byte) bool {
+	for _, c := range w {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// unleet maps common substitutions back to letters.
+func unleet(c byte) byte {
+	switch c {
 	case '0':
 		return 'o'
 	case '1', '!':
@@ -187,37 +333,5 @@ func leet(r rune) rune {
 	case '8':
 		return 'b'
 	}
-	return r
-}
-
-// isZeroWidth reports invisible characters used to split words.
-func isZeroWidth(r rune) bool {
-	switch r {
-	case '\u200B', '\u200C', '\u200D', '\u2060', '\uFEFF':
-		return true
-	}
-	return false
-}
-
-// normalize lowercases, drops zero-width characters, undoes leetspeak,
-// collapses repeats ("baaad" -> "bad"), and keeps only ASCII letters and digits
-// ("b.a.d" -> "bad"), in one pass.
-func normalize(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	prev := rune(-1)
-	for _, r := range s {
-		if isZeroWidth(r) {
-			continue
-		}
-		r = leet(unicode.ToLower(r))
-		if r == prev {
-			continue
-		}
-		prev = r
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
+	return c
 }

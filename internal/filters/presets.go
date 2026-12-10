@@ -1,12 +1,16 @@
 package filters
 
-import "regexp"
+import (
+	"regexp"
+	"slices"
+	"strings"
+)
 
 // presetBuilders wires each preset into an Engine. Keys must match
 // config.FilterPresets; presets_test.go checks.
 var presetBuilders = map[string]func(*Engine){
 	"profanity": func(e *Engine) {
-		e.wordSets = append(e.wordSets, wordSet{words: profanityWords, reason: "profanity"})
+		e.wordSets = append(e.wordSets, newWordSet("profanity", profanityWords))
 	},
 	"ascii_spam":     func(e *Engine) { e.heuristics = append(e.heuristics, asciiSpam) },
 	"caps_spam":      func(e *Engine) { e.heuristics = append(e.heuristics, capsSpam) },
@@ -14,21 +18,14 @@ var presetBuilders = map[string]func(*Engine){
 	"link_spam":      func(e *Engine) { e.heuristics = append(e.heuristics, linkSpam) },
 }
 
-// profanityWords is the profanity preset, pre-normalized. Matching is by
-// substring, so short or embeddable words are left out to limit false
-// positives.
-var profanityWords = func() []string {
-	raw := []string{
-		"fuck", "motherfucker", "shit", "bullshit", "bitch", "bastard",
-		"asshole", "dumbass", "jackass", "dickhead", "prick", "douchebag",
-		"wanker", "bollocks", "whore", "slut",
-	}
-	out := make([]string, len(raw))
-	for i, w := range raw {
-		out[i] = normalize(w)
-	}
-	return out
-}()
+// profanityWords is the profanity preset. Most entries are open at both ends
+// to catch "fucking" and "bullshit"; a word that sits inside innocent ones
+// ("prickly") is listed whole instead.
+var profanityWords = []string{
+	"*fuck*", "*shit*", "*bitch*", "*bastard*", "*asshole*", "*dumbass*",
+	"*jackass*", "*dickhead*", "prick", "pricks", "*douchebag*", "*wanker*",
+	"*bollocks*", "*whore*", "*slut*",
+}
 
 func isAlnum(r rune) bool {
 	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
@@ -59,16 +56,24 @@ func asciiSpam(raw string) (bool, string) {
 // capsSpamMinLetters exempts short exclamations like "LOL".
 const capsSpamMinLetters = 10
 
-// capsSpam blocks messages whose letters are at least 70% uppercase.
+// capsSpam blocks messages whose letters are at least 70% uppercase. A
+// repeated word counts once, so a row of one emote ("LUL LUL LUL LUL") is not
+// shouting.
 func capsSpam(raw string) (bool, string) {
 	var letters, upper int
-	for _, r := range raw {
-		switch {
-		case r >= 'a' && r <= 'z':
-			letters++
-		case r >= 'A' && r <= 'Z':
-			letters++
-			upper++
+	words := strings.Fields(raw)
+	for i, w := range words {
+		if slices.Contains(words[:i], w) {
+			continue
+		}
+		for _, r := range w {
+			switch {
+			case r >= 'a' && r <= 'z':
+				letters++
+			case r >= 'A' && r <= 'Z':
+				letters++
+				upper++
+			}
 		}
 	}
 	if letters >= capsSpamMinLetters && upper*10 >= letters*7 {
@@ -100,11 +105,14 @@ func repeatedChars(raw string) (bool, string) {
 }
 
 // urlPattern matches http(s)/www URLs and bare hosts with a common TLD. It is
-// deliberately broad.
-var urlPattern = regexp.MustCompile(`(?i)(https?://|www\.)\S+|\b[a-z0-9.-]+\.(com|net|org|io|gg|tv|co|me|ly|xyz|info|live|stream|dev|app|link)\b`)
+// deliberately broad, but a host's last label must directly precede the dot
+// and contain a letter, so "lol...gg" and "v2.0.dev" are not links.
+var urlPattern = regexp.MustCompile(`(?i)(https?://|www\.)\S+|\b(?:[a-z0-9-]+\.)*[a-z0-9-]*[a-z][a-z0-9-]*\.(?:com|net|org|io|gg|tv|co|me|ly|xyz|info|live|stream|dev|app|link)\b`)
 
 func linkSpam(raw string) (bool, string) {
-	if urlPattern.MatchString(raw) {
+	// Every link has a dot or a scheme; most messages have neither, and skip
+	// the regexp.
+	if (strings.Contains(raw, ".") || strings.Contains(raw, "://")) && urlPattern.MatchString(raw) {
 		return true, "links not allowed"
 	}
 	return false, ""

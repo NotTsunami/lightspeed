@@ -30,13 +30,13 @@ func TestPresetsCoverConfig(t *testing.T) {
 
 func TestProfanityPreset(t *testing.T) {
 	e := presetEngine("profanity")
-	blocked := []string{"what the fuck", "f u c k you", "sh1t", "you BITCH"}
+	blocked := []string{"what the fuck", "f u c k you", "sh1t", "you BITCH", "fucking hell", "bullshit!", "motherfucker", "pricks", "assholes"}
 	for _, m := range blocked {
 		if !e.Check(m).Blocked {
 			t.Errorf("expected %q to be blocked", m)
 		}
 	}
-	for _, m := range []string{"hello there", "good game everyone", "nice play"} {
+	for _, m := range []string{"hello there", "good game everyone", "nice play", "shiitake mushrooms", "a Shiite scholar", "prickly pear"} {
 		if e.Check(m).Blocked {
 			t.Errorf("expected %q to be allowed", m)
 		}
@@ -66,7 +66,7 @@ func TestCapsSpamPreset(t *testing.T) {
 	if !e.Check("STOP YELLING AT ME").Blocked {
 		t.Error("expected all-caps to be blocked")
 	}
-	for _, m := range []string{"GG", "LOL that was great", "Hello There Friend"} {
+	for _, m := range []string{"GG", "LOL that was great", "Hello There Friend", "LUL LUL LUL LUL", "KEKW KEKW KEKW", "OMEGALUL OMEGALUL OMEGALUL"} {
 		if e.Check(m).Blocked {
 			t.Errorf("expected %q to be allowed", m)
 		}
@@ -90,13 +90,13 @@ func TestRepeatedCharsPreset(t *testing.T) {
 
 func TestLinkSpamPreset(t *testing.T) {
 	e := presetEngine("link_spam")
-	blocked := []string{"check https://evil.example/x", "visit www.scam.tv now", "go to free-robux.xyz"}
+	blocked := []string{"check https://evil.example/x", "visit www.scam.tv now", "go to free-robux.xyz", "x.com", "sub.domain.co", "discord.gg/abc", "Twitch.TV/someone"}
 	for _, m := range blocked {
 		if !e.Check(m).Blocked {
 			t.Errorf("expected %q to be blocked", m)
 		}
 	}
-	for _, m := range []string{"hello world", "i went to the store", "ggwp"} {
+	for _, m := range []string{"hello world", "i went to the store", "ggwp", "lol...gg", "wait..me too", "that was close...live and learn", "v2.0.dev build", "...gg"} {
 		if e.Check(m).Blocked {
 			t.Errorf("expected %q to be allowed", m)
 		}
