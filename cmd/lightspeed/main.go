@@ -17,6 +17,7 @@ import (
 
 	"github.com/NotTsunami/lightspeed/internal/auth"
 	"github.com/NotTsunami/lightspeed/internal/bot"
+	"github.com/NotTsunami/lightspeed/internal/buildinfo"
 	"github.com/NotTsunami/lightspeed/internal/config"
 	"github.com/NotTsunami/lightspeed/internal/eventsub"
 	"github.com/NotTsunami/lightspeed/internal/fsutil"
@@ -41,7 +42,12 @@ func run() error {
 	doAuth := flag.Bool("auth", false, "run the interactive device-code login and exit")
 	debug := flag.Bool("debug", false, "enable debug logging")
 	logFormat := flag.String("log-format", "console", "log output format: console (readable) or json (for log collectors)")
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println("lightspeed", buildinfo.Version())
+		return nil
+	}
 
 	logger, err := logging.Setup(*logFormat, *debug)
 	if err != nil {
@@ -124,7 +130,7 @@ func run() error {
 	}
 	es := eventsub.New("", hx, eventSubSpecs(broadcasterID, botUser.UserID), b.HandleEvent)
 
-	log().Infow("starting lightspeed", "channel", cfg.Twitch.Channel, "chatting_as", botUser.Login)
+	log().Infow("starting lightspeed", "version", buildinfo.Version(), "channel", cfg.Twitch.Channel, "chatting_as", botUser.Login)
 	// Returns once nothing is left that could write to the store, which the
 	// deferred Close then saves for the last time.
 	b.Run(es.Run)

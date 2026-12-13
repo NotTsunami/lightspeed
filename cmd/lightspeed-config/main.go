@@ -14,6 +14,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/NotTsunami/lightspeed/internal/buildinfo"
 	"github.com/NotTsunami/lightspeed/internal/logging"
 	"github.com/NotTsunami/lightspeed/internal/webui"
 )
@@ -23,7 +24,12 @@ func log() *zap.SugaredLogger { return zap.S().Named("webui") }
 func main() {
 	configPath := flag.String("config", "config.toml", "path to the bot's TOML config file")
 	addr := flag.String("addr", "127.0.0.1:8077", "address to serve the editor on (loopback only)")
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println("lightspeed-config", buildinfo.Version())
+		return
+	}
 
 	logger, err := logging.Setup("console", false)
 	if err != nil {
