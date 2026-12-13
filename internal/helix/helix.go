@@ -246,53 +246,6 @@ func (c *Client) GetChatters(ctx context.Context, broadcasterID, moderatorID str
 	}
 }
 
-// CustomReward is a channel-point reward.
-type CustomReward struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
-}
-
-// GetCustomRewards lists the channel's rewards; onlyManageable limits it to
-// this app's own. Needs channel:manage:redemptions (or :read:).
-func (c *Client) GetCustomRewards(ctx context.Context, broadcasterID string, onlyManageable bool) ([]CustomReward, error) {
-	q := url.Values{"broadcaster_id": {broadcasterID}}
-	if onlyManageable {
-		q.Set("only_manageable_rewards", "true")
-	}
-	return data[CustomReward](ctx, c, http.MethodGet, "/channel_points/custom_rewards", q, nil)
-}
-
-// CreateCustomReward creates a reward owned by this app, without viewer text
-// input. Twitch rejects a title already in use. Needs channel:manage:redemptions.
-func (c *Client) CreateCustomReward(ctx context.Context, broadcasterID, title string, cost int, prompt string) (CustomReward, error) {
-	body := map[string]any{"title": title, "cost": cost}
-	if prompt != "" {
-		body["prompt"] = prompt
-		body["is_user_input_required"] = false
-	}
-	q := url.Values{"broadcaster_id": {broadcasterID}}
-	rewards, err := data[CustomReward](ctx, c, http.MethodPost, "/channel_points/custom_rewards", q, body)
-	if err != nil {
-		return CustomReward{}, err
-	}
-	if len(rewards) == 0 {
-		return CustomReward{}, errors.New("create custom reward: empty response")
-	}
-	return rewards[0], nil
-}
-
-// UpdateRedemptionStatus marks a redemption FULFILLED or CANCELED (refunding
-// the viewer). The reward must belong to this app.
-func (c *Client) UpdateRedemptionStatus(ctx context.Context, broadcasterID, rewardID, redemptionID, status string) error {
-	q := url.Values{
-		"broadcaster_id": {broadcasterID},
-		"reward_id":      {rewardID},
-		"id":             {redemptionID},
-	}
-	return c.call(ctx, http.MethodPatch, "/channel_points/custom_rewards/redemptions", q,
-		map[string]string{"status": status}, http.StatusOK, nil)
-}
-
 // Subscribe creates an EventSub subscription on a WebSocket session.
 func (c *Client) Subscribe(ctx context.Context, subType, version string, condition map[string]string, sessionID string) error {
 	payload := map[string]any{

@@ -153,7 +153,7 @@ const maxConfigBytes = 1 << 20
 
 // saveConfig applies a posted config to the one on disk, validates the result
 // and writes it. The post replaces only the fields it names, so settings the
-// page has no form for (timers, event messages, the stimulus) are kept.
+// page has no form for (timers, event messages) are kept.
 func (s *Server) saveConfig(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxConfigBytes))
 	if err != nil {

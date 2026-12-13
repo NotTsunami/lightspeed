@@ -58,10 +58,6 @@ type Event struct {
 	FromBroadcasterName  string
 	Viewers              int
 
-	// Channel-point redemptions.
-	RedemptionID string
-	RewardID     string
-
 	// Chat (channel.chat.message and .notification): the User fields are the
 	// chatter.
 	BroadcasterID string
@@ -471,12 +467,6 @@ type eventEnvelope struct {
 		FromBroadcasterUserName  string `json:"from_broadcaster_user_name"`
 		Viewers                  int    `json:"viewers"`
 
-		// Redemptions: ID is the redemption's, the reward is nested.
-		ID     string `json:"id"`
-		Reward struct {
-			ID string `json:"id"`
-		} `json:"reward"`
-
 		// channel.chat.message
 		BroadcasterUserID string `json:"broadcaster_user_id"`
 		ChatterUserID     string `json:"chatter_user_id"`
@@ -533,8 +523,6 @@ func (c *Client) dispatch(subType string, payload json.RawMessage) {
 		FromBroadcasterLogin: e.FromBroadcasterUserLogin,
 		FromBroadcasterName:  e.FromBroadcasterUserName,
 		Viewers:              e.Viewers,
-		RedemptionID:         e.ID,
-		RewardID:             e.Reward.ID,
 		BroadcasterID:        e.BroadcasterUserID,
 		MessageID:            e.MessageID,
 	}

@@ -28,7 +28,6 @@ type Config struct {
 	Fun      FunConfig      `toml:"fun"`
 	Filters  FiltersConfig  `toml:"filters"`
 	Events   EventsConfig   `toml:"events"`
-	Stimulus StimulusConfig `toml:"stimulus"`
 	Shoutout ShoutoutConfig `toml:"shoutout"`
 	Timers   []TimerConfig  `toml:"timers"`
 }
@@ -43,22 +42,6 @@ type ShoutoutConfig struct {
 	// AutoOnRaid shouts out raids of at least MinRaidViewers viewers.
 	AutoOnRaid     bool `toml:"auto_on_raid"`
 	MinRaidViewers int  `toml:"min_raid_viewers"`
-}
-
-// StimulusConfig controls the channel-point redeem that grants Points to
-// everyone in chat. The bot creates the reward under its own Client ID so it
-// can fulfill or cancel redemptions. Message placeholders: {user} {points}
-// {channel}.
-type StimulusConfig struct {
-	Enabled bool `toml:"enabled"`
-	// RewardTitle identifies the reward across restarts; changing it creates a
-	// new reward.
-	RewardTitle string `toml:"reward_title"`
-	Prompt      string `toml:"prompt"`
-	// Cost applies only when the reward is first created.
-	Cost    int    `toml:"cost"`
-	Points  int64  `toml:"points"`
-	Message string `toml:"message"`
 }
 
 // FunConfig controls !8ball.
@@ -113,9 +96,6 @@ type EventsConfig struct {
 type AuthConfig struct {
 	ClientID  string `toml:"client_id"`
 	TokenPath string `toml:"token_path"`
-	// BroadcasterTokenPath holds the channel owner's token, which only the
-	// stimulus reward needs (`lightspeed --auth-broadcaster`).
-	BroadcasterTokenPath string `toml:"broadcaster_token_path"`
 }
 
 // TwitchConfig names the channel the bot runs in.
@@ -249,13 +229,11 @@ type DuelConfig struct {
 	WinMessage      string `toml:"win_message"`
 }
 
-// Default chat messages, also used when a game or stimulus message is blank.
+// Default chat messages, also used when a game message is blank.
 const (
 	DefaultGambleWinMessage  = "🎉 you won {amount} {currency}! balance: {balance}."
 	DefaultGambleLoseMessage = "💀 you lost {amount} {currency}. balance: {balance}."
 	DefaultDuelWinMessage    = "🪙 the coin flips… @{winner} beats @{loser} and takes {amount} {currency}! 🏆"
-
-	DefaultStimulusMessage = "Stimmy applied HOLD, thank @{user}"
 
 	DefaultSubMessage     = "🎉 thanks for subscribing, @{user}! welcome aboard."
 	DefaultResubMessage   = "🎉 @{user} resubscribed for {months} months. Thank you!"
@@ -321,7 +299,6 @@ func (c *Config) applyDefaults() {
 	c.Database.Path = "lightspeed.db"
 	c.Commands.Prefix = "!"
 	c.Auth.TokenPath = "tokens.json"
-	c.Auth.BroadcasterTokenPath = "tokens.broadcaster.json"
 
 	c.Loyalty = LoyaltyConfig{
 		Enabled:            true,
@@ -371,14 +348,6 @@ func (c *Config) applyDefaults() {
 		AutoOnRaid:     true,
 		MinRaidViewers: 1,
 	}
-	c.Stimulus = StimulusConfig{
-		Enabled:     false,
-		RewardTitle: "Stimmy",
-		Prompt:      "Drop a stimulus: grant points to everyone watching right now.",
-		Cost:        1500,
-		Points:      150000,
-		Message:     DefaultStimulusMessage,
-	}
 }
 
 // Normalize canonicalizes user-entered fields: trims and lowercases names,
@@ -393,9 +362,6 @@ func (c *Config) Normalize() {
 	}
 	if c.Auth.TokenPath == "" {
 		c.Auth.TokenPath = "tokens.json"
-	}
-	if c.Auth.BroadcasterTokenPath == "" {
-		c.Auth.BroadcasterTokenPath = "tokens.broadcaster.json"
 	}
 	// Custom command names: lowercase, no prefix, first word only.
 	for i := range c.Commands.Custom {
@@ -424,10 +390,7 @@ func (c *Config) Normalize() {
 		c.Timers[i].Message = strings.TrimSpace(StripControl(c.Timers[i].Message))
 	}
 
-	c.Stimulus.Message = messageOrDefault(c.Stimulus.Message, DefaultStimulusMessage)
 	c.Shoutout.Message = messageOrDefault(c.Shoutout.Message, DefaultShoutoutMessage)
-	c.Stimulus.RewardTitle = strings.TrimSpace(StripControl(c.Stimulus.RewardTitle))
-	c.Stimulus.Prompt = strings.TrimSpace(StripControl(c.Stimulus.Prompt))
 
 	// Preset names: lowercase, no blanks or duplicates, order kept.
 	seenPreset := make(map[string]bool, len(c.Filters.Presets))
@@ -601,20 +564,6 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("custom command %q is defined more than once", cc.Name)
 		}
 		seen[cc.Name] = true
-	}
-	if c.Stimulus.Enabled {
-		if !c.Loyalty.Enabled {
-			return fmt.Errorf("stimulus.enabled requires loyalty.enabled (the stimulus grants loyalty points)")
-		}
-		if c.Stimulus.RewardTitle == "" {
-			return fmt.Errorf("stimulus.reward_title is required when stimulus.enabled")
-		}
-		if c.Stimulus.Cost <= 0 {
-			return fmt.Errorf("stimulus.cost must be > 0 (Twitch requires a positive channel-point cost)")
-		}
-		if c.Stimulus.Points <= 0 {
-			return fmt.Errorf("stimulus.points must be > 0")
-		}
 	}
 	for _, t := range c.Timers {
 		if t.IntervalSeconds <= 0 {

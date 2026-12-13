@@ -46,12 +46,6 @@ type Chatter struct {
 	Login string
 }
 
-// RedemptionManager marks channel-point redemptions fulfilled or canceled.
-// Only the app that created a reward may do so.
-type RedemptionManager interface {
-	UpdateRedemption(ctx context.Context, rewardID, redemptionID, status string) error
-}
-
 // Bot is the running chatbot.
 type Bot struct {
 	cfg       *config.Config
@@ -72,10 +66,6 @@ type Bot struct {
 	// elevated is whether the bot is the broadcaster, a moderator or a VIP,
 	// which sets its chat rate limit.
 	elevated atomic.Bool
-
-	// Set by SetStimulus; an empty stimulusReward ignores redemptions.
-	redemptions    RedemptionManager
-	stimulusReward string
 
 	custom map[string]config.CustomCommand // by name
 
@@ -165,13 +155,6 @@ func customByName(cmds []config.CustomCommand) map[string]config.CustomCommand {
 		m[cc.Name] = cc
 	}
 	return m
-}
-
-// SetStimulus enables the stimulus redeem for rewardID. Call it once at startup,
-// before EventSub delivers events.
-func (b *Bot) SetStimulus(rewardID string, rm RedemptionManager) {
-	b.stimulusReward = rewardID
-	b.redemptions = rm
 }
 
 // Run sends queued chat and runs the janitor until ctx is cancelled.

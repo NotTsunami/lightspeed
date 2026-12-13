@@ -205,9 +205,9 @@ func TestValidateRevokedLogin(t *testing.T) {
 	}
 }
 
-// TestDeviceLoginRejectsWrongAccount: a login that must come from one account
-// is not saved when another approves it.
-func TestDeviceLoginRejectsWrongAccount(t *testing.T) {
+// TestDeviceLogin: the approving account's token is cached and its identity
+// returned.
+func TestDeviceLogin(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "t.json")
 	m, _ := Open(Config{ClientID: "cid", TokenPath: path})
 	fakeTwitch(t, m, func(w http.ResponseWriter, r *http.Request) {
@@ -221,18 +221,12 @@ func TestDeviceLoginRejectsWrongAccount(t *testing.T) {
 		}
 	})
 
-	id, err := m.DeviceLogin(context.Background(), "TheStreamer")
-	if !errors.Is(err, ErrWrongAccount) || id.Login != "thebot" {
-		t.Fatalf("DeviceLogin = %+v, %v; want ErrWrongAccount naming thebot", id, err)
-	}
-	if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatal("the wrong account's token was saved")
-	}
-	if id, err := m.DeviceLogin(context.Background(), "THEBOT"); err != nil || id.UserID != "999" {
-		t.Fatalf("matching account: %+v, %v", id, err)
+	id, err := m.DeviceLogin(context.Background())
+	if err != nil || id.Login != "thebot" || id.UserID != "999" {
+		t.Fatalf("DeviceLogin = %+v, %v", id, err)
 	}
 	if reloaded, _ := Open(Config{ClientID: "cid", TokenPath: path}); reloaded.AccessToken() != "a" {
-		t.Fatal("the right account's token was not saved")
+		t.Fatal("the token was not saved")
 	}
 }
 

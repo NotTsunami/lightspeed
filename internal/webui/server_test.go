@@ -319,7 +319,7 @@ func TestConcurrentSavesKeepDiskOnlySections(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	seed, _ := config.LoadForEdit(path)
 	seed.Twitch.Channel, seed.Auth.ClientID = "chan", "cid"
-	seed.Stimulus.RewardTitle = "Custom title"
+	seed.Events.RaidMessage = "custom raid line"
 	seed.Timers = []config.TimerConfig{{Name: "t", IntervalSeconds: 60, Message: "hi"}}
 	if err := config.Save(path, seed); err != nil {
 		t.Fatal(err)
@@ -342,8 +342,8 @@ func TestConcurrentSavesKeepDiskOnlySections(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reload: %v", err)
 	}
-	if got.Stimulus.RewardTitle != "Custom title" || len(got.Timers) != 1 {
-		t.Fatalf("after concurrent saves: stimulus title=%q timers=%d, want the seeded values", got.Stimulus.RewardTitle, len(got.Timers))
+	if got.Events.RaidMessage != "custom raid line" || len(got.Timers) != 1 {
+		t.Fatalf("after concurrent saves: raid message=%q timers=%d, want the seeded values", got.Events.RaidMessage, len(got.Timers))
 	}
 }
 
@@ -378,12 +378,12 @@ func TestRoutes(t *testing.T) {
 }
 
 // TestSaveKeepsWhatThePageDoesNotSend: a field with no form input, such as
-// the broadcaster token path, keeps its value from disk across a save.
+// an event message, keeps its value from disk across a save.
 func TestSaveKeepsWhatThePageDoesNotSend(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	seed, _ := config.LoadForEdit(path)
 	seed.Twitch.Channel, seed.Auth.ClientID = "chan", "cid"
-	seed.Auth.BroadcasterTokenPath = "secure/owner.json"
+	seed.Events.FollowMessage = "custom follow line"
 	seed.Loyalty.BlockedUsers = []string{"somebot"}
 	if err := config.Save(path, seed); err != nil {
 		t.Fatal(err)
@@ -398,8 +398,8 @@ func TestSaveKeepsWhatThePageDoesNotSend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved.Auth.BroadcasterTokenPath != "secure/owner.json" {
-		t.Errorf("broadcaster token path = %q, want it kept", saved.Auth.BroadcasterTokenPath)
+	if saved.Events.FollowMessage != "custom follow line" {
+		t.Errorf("follow message = %q, want it kept", saved.Events.FollowMessage)
 	}
 	if saved.Commands.Prefix != "?" || len(saved.Loyalty.BlockedUsers) != 0 {
 		t.Errorf("posted fields not applied: prefix %q, blocked %v", saved.Commands.Prefix, saved.Loyalty.BlockedUsers)

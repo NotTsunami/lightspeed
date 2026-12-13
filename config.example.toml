@@ -15,9 +15,6 @@ client_id = ""
 # Token caches are encrypted with DPAPI on Windows (mode 0600 plaintext
 # elsewhere).
 token_path = "tokens.json"
-# The channel owner's token, needed only for the stimulus redeem: run
-# `lightspeed --auth-broadcaster` while logged in as the channel owner.
-broadcaster_token_path = "tokens.broadcaster.json"
 
 [database]
 path = "lightspeed.db"
@@ -123,19 +120,3 @@ resub_message   = "🎉 @{user} resubscribed for {months} months. Thank you!"
 giftsub_message = "🎁 @{user} gifted {count} sub(s)! 💜"
 follow_message  = "💜 thanks for the follow, @{user}!"
 raid_message    = "🚀 @{user} raided with {viewers} viewer(s). Welcome, raiders!"
-
-[stimulus]
-# A channel-point reward that grants `points` to everyone in chat. The bot
-# creates the reward and marks each redemption fulfilled, or refunds it if the
-# grant fails. Needs loyalty and the channel owner's token (`lightspeed
-# --auth-broadcaster`), even when the bot runs as the channel owner's account.
-# Off by default, since enabling it creates a reward on your channel.
-enabled = false
-# Identifies the reward across restarts; renaming it makes a new one. A reward
-# with this title made by another app can't be managed, so rename or delete it.
-reward_title = "Stimmy"
-prompt = "Drop a stimulus: grant points to everyone watching right now."
-cost = 1500                  # used only when the reward is created
-points = 150000              # per viewer
-# Placeholders: {user} {points} {channel}.
-message = "Stimmy applied HOLD, thank @{user}"

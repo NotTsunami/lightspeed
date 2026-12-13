@@ -38,8 +38,6 @@ func (b *Bot) HandleEvent(ev eventsub.Event) {
 			"{user}", raidName(ev),
 			"{viewers}", strconv.Itoa(ev.Viewers))
 		b.raidShoutout(ev)
-	case "channel.channel_points_custom_reward_redemption.add":
-		b.handleStimulus(ev)
 	}
 }
 
@@ -102,54 +100,6 @@ func (b *Bot) followAlertAllowed(now time.Time) bool {
 		log().Infow("more follows than usual; follow alerts are paused for the rest of this minute")
 	}
 	return b.followAlerts <= followAlertBurst
-}
-
-// Redemption statuses.
-const (
-	redemptionFulfilled = "FULFILLED"
-	redemptionCanceled  = "CANCELED"
-)
-
-// handleStimulus grants the stimulus points to everyone in chat, announces it,
-// and marks the redemption fulfilled. If the grant fails, the redemption is
-// canceled, which refunds the viewer.
-func (b *Bot) handleStimulus(ev eventsub.Event) {
-	// The subscription already filters by reward; this is a safeguard.
-	if b.stimulusReward == "" || ev.RewardID != b.stimulusReward {
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-
-		credited, err := b.grantAll(ctx, b.cfg.Stimulus.Points)
-		if err != nil {
-			log().Warnw("stimulus grant failed; refunding the redemption", "by", ev.UserLogin, "err", err)
-			b.clearRedemption(ctx, ev, redemptionCanceled)
-			return
-		}
-
-		msg := strings.NewReplacer(
-			"{user}", eventName(ev),
-			"{points}", strconv.FormatInt(b.cfg.Stimulus.Points, 10),
-			"{channel}", b.cfg.Twitch.Channel,
-		).Replace(b.cfg.Stimulus.Message)
-		b.say(msg)
-
-		log().Infow("stimulus applied", "by", ev.UserLogin, "credited", credited, "points", b.cfg.Stimulus.Points)
-		b.clearRedemption(ctx, ev, redemptionFulfilled)
-	}()
-}
-
-// clearRedemption sets the redemption's status. A failure is logged, not
-// retried: the broadcaster can clear it from the dashboard.
-func (b *Bot) clearRedemption(ctx context.Context, ev eventsub.Event, status string) {
-	if b.redemptions == nil || ev.RedemptionID == "" {
-		return
-	}
-	if err := b.redemptions.UpdateRedemption(ctx, ev.RewardID, ev.RedemptionID, status); err != nil {
-		log().Warnw("could not update stimulus redemption status", "status", status, "err", err)
-	}
 }
 
 // announce posts an event line with the given placeholder pairs plus

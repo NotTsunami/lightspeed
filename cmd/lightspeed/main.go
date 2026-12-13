@@ -41,7 +41,6 @@ func main() {
 func run() error {
 	configPath := flag.String("config", "config.toml", "path to TOML config file")
 	doAuth := flag.Bool("auth", false, "run the interactive device-code login and exit")
-	doAuthBroadcaster := flag.Bool("auth-broadcaster", false, "authorize the channel owner's account for the stimulus redeem and exit")
 	debug := flag.Bool("debug", false, "enable debug logging")
 	logFormat := flag.String("log-format", "console", "log output format: console (readable) or json (for log collectors)")
 	flag.Parse()
@@ -62,18 +61,10 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// --auth and --auth-broadcaster each run one device login and exit. The bot
-	// chats as whichever account approves --auth; the broadcaster token covers
-	// the one thing only the channel owner can authorize, the stimulus redeem.
 	botAuth := auth.Config{ClientID: cfg.Auth.ClientID, Scopes: auth.BotScopes, TokenPath: cfg.Auth.TokenPath}
-	broadcasterAuth := auth.Config{ClientID: cfg.Auth.ClientID, Scopes: auth.BroadcasterScopes, TokenPath: cfg.Auth.BroadcasterTokenPath}
 	if *doAuth {
 		fmt.Println("The bot will chat as whichever Twitch account approves this. To use a separate bot account, log in to Twitch as that account first.")
-		return login(ctx, botAuth, "")
-	}
-	if *doAuthBroadcaster {
-		fmt.Printf("Approve this while logged in to Twitch as %s (the channel owner).\n", cfg.Twitch.Channel)
-		return login(ctx, broadcasterAuth, cfg.Twitch.Channel)
+		return login(ctx, botAuth)
 	}
 
 	// One bot per database. A second would double every reply and award, and the
@@ -155,10 +146,6 @@ func run() error {
 		go pollChatters(ctx, api, lm, cfg.Loyalty.IntervalSeconds)
 	}
 
-	if cfg.Stimulus.Enabled {
-		startStimulus(ctx, cfg, b, broadcasterAuth, broadcasterID)
-	}
-
 	es := eventsub.New("", hx, eventSubSpecs(broadcasterID, botUser.UserID), b.HandleEvent).Named("bot")
 	go runEventSub(ctx, es, "bot")
 
@@ -176,18 +163,14 @@ func run() error {
 // requiredChatScopes must be on the bot token.
 var requiredChatScopes = []string{"user:read:chat", "user:write:chat"}
 
-// login runs the interactive device login for one token cache. wantLogin,
-// when set, is the only account allowed to approve it.
-func login(ctx context.Context, cfg auth.Config, wantLogin string) error {
+// login runs the interactive device login and caches the token.
+func login(ctx context.Context, cfg auth.Config) error {
 	m, err := auth.Open(cfg)
 	if err != nil {
 		return fmt.Errorf("login: %w", err)
 	}
-	id, err := m.DeviceLogin(ctx, wantLogin)
-	switch {
-	case errors.Is(err, auth.ErrWrongAccount):
-		return fmt.Errorf("%w. Nothing was saved. Log in to Twitch as %s in your browser (a private window works), then run this again", err, wantLogin)
-	case err != nil:
+	id, err := m.DeviceLogin(ctx)
+	if err != nil {
 		return fmt.Errorf("login: %w", err)
 	}
 	fmt.Printf("Authorized as %s. Token saved to %s.\n", id.Login, cfg.TokenPath)
@@ -249,76 +232,6 @@ func eventSubSpecs(broadcasterID, botID string) []eventsub.SubSpec {
 	}
 }
 
-// startStimulus turns on the stimulus redeem. It runs on the channel owner's
-// token: only that account can create a reward and settle its redemptions. Any
-// failure leaves the redeem off and the rest of the bot running.
-func startStimulus(ctx context.Context, cfg *config.Config, b *bot.Bot, authCfg auth.Config, broadcasterID string) {
-	const hint = "run `lightspeed --auth-broadcaster` and approve as the channel owner"
-	tok, owner, err := openToken(ctx, authCfg)
-	switch {
-	case errors.Is(err, auth.ErrNoToken), errors.Is(err, auth.ErrReauthRequired):
-		log().Warnw("stimulus.enabled, but the channel owner has not authorized it; the redeem is off. To enable it, " + hint)
-		return
-	case err != nil:
-		log().Errorw("stimulus: could not use the channel owner's login; the redeem is off", "err", err)
-		return
-	case owner.UserID != broadcasterID:
-		log().Errorw("stimulus: the broadcaster token belongs to another account; the redeem is off. To fix it, "+hint,
-			"authorized_as", owner.Login, "channel", cfg.Twitch.Channel)
-		return
-	}
-
-	hx := helix.New(cfg.Auth.ClientID, tok.AccessToken, &http.Client{Timeout: 15 * time.Second})
-	rewardID, err := ensureCustomReward(ctx, hx, broadcasterID, cfg.Stimulus)
-	if err != nil {
-		log().Errorw("stimulus: could not ensure the channel-point reward; the redeem is off", "err", err)
-		return
-	}
-	b.SetStimulus(rewardID, twitchAPI{hx: hx, broadcasterID: broadcasterID})
-	log().Infow("stimulus redeem ready", "reward", cfg.Stimulus.RewardTitle, "reward_id", rewardID, "points", cfg.Stimulus.Points)
-
-	// A token Twitch no longer accepts ends its session: the redeem's EventSub
-	// connection is closed rather than left retrying with a dead login.
-	ctx, stop := context.WithCancel(ctx)
-	go func() {
-		if err := tok.RunRefresher(ctx); err != nil {
-			log().Errorw("the channel owner's login is no longer valid; the stimulus redeem is off. To fix it, "+hint+", then restart", "err", err)
-			stop()
-		}
-	}()
-	es := eventsub.New("", hx, []eventsub.SubSpec{{
-		Type:    "channel.channel_points_custom_reward_redemption.add",
-		Version: "1",
-		Condition: map[string]string{
-			"broadcaster_user_id": broadcasterID,
-			"reward_id":           rewardID,
-		},
-	}}, b.HandleEvent).Named("broadcaster")
-	go runEventSub(ctx, es, "broadcaster")
-}
-
-// ensureCustomReward reuses this app's reward with the configured title or
-// creates it. A title taken by another app's reward makes creation fail.
-func ensureCustomReward(ctx context.Context, hx *helix.Client, broadcasterID string, cfg config.StimulusConfig) (string, error) {
-	lookupCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-
-	rewards, err := hx.GetCustomRewards(lookupCtx, broadcasterID, true)
-	if err != nil {
-		return "", fmt.Errorf("list rewards: %w", err)
-	}
-	for _, r := range rewards {
-		if strings.EqualFold(r.Title, cfg.RewardTitle) {
-			return r.ID, nil
-		}
-	}
-	created, err := hx.CreateCustomReward(lookupCtx, broadcasterID, cfg.RewardTitle, cfg.Cost, cfg.Prompt)
-	if err != nil {
-		return "", fmt.Errorf("create reward %q (is the title already used by a reward this app doesn't own?): %w", cfg.RewardTitle, err)
-	}
-	return created.ID, nil
-}
-
 // syncStreamState reads the live and shared-chat state from Helix. If the live
 // check fails, the stream is assumed live so viewers keep earning.
 func syncStreamState(ctx context.Context, hx *helix.Client, b *bot.Bot, cfg *config.Config, broadcasterID string) {
@@ -370,8 +283,7 @@ func runEventSub(ctx context.Context, es *eventsub.Client, label string) {
 }
 
 // twitchAPI adapts the Helix client to the bot's interfaces for one channel.
-// actorID is the account that chats and moderates (unused for the broadcaster
-// client, which only manages redemptions).
+// actorID is the account that chats and moderates.
 type twitchAPI struct {
 	hx                     *helix.Client
 	broadcasterID, actorID string
@@ -442,10 +354,6 @@ func (a twitchAPI) Lookup(ctx context.Context, login string) (bot.ShoutoutTarget
 
 func (a twitchAPI) Shoutout(ctx context.Context, toID string) error {
 	return a.hx.Shoutout(ctx, a.broadcasterID, toID, a.actorID)
-}
-
-func (a twitchAPI) UpdateRedemption(ctx context.Context, rewardID, redemptionID, status string) error {
-	return a.hx.UpdateRedemptionStatus(ctx, a.broadcasterID, rewardID, redemptionID, status)
 }
 
 // pollChatters marks everyone in chat active, so lurkers earn too. It polls at

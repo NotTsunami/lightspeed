@@ -19,7 +19,6 @@ config.
 | Timers | Recurring messages while live. |
 | Moderation | Blocked words, regex patterns and presets (`profanity`, `ascii_spam`, `caps_spam`, `repeated_chars`, `link_spam`). Words match whole words (`ass` leaves "class" alone; `scam*` also blocks "scammer") and see through leetspeak, spacing and stretched letters. Delete, timeout, or warn (once per chatter per 30 seconds). Mods, lead mods and the broadcaster are exempt. |
 | Event alerts | Sub, resub, gift sub, follow and raid messages; blank one to silence it. Each follower is thanked once, and at most five follows a minute are announced. |
-| Stimulus redeem | A channel-point reward that grants points to everyone in chat. The bot marks it fulfilled, or refunds it if the grant fails. |
 | Fun | `!8ball <question>`. |
 
 Turn off any single command by listing it in `[commands].disabled`. `!commands`
@@ -48,8 +47,8 @@ lists what is available.
 - **Encrypted tokens.** Token caches are encrypted with DPAPI on Windows
   (plaintext, mode 0600, elsewhere). An unreadable cache just means logging in
   again. Tokens are validated with Twitch at startup and hourly.
-- **Least privilege.** The bot's own login covers everything except the
-  stimulus redeem, the one feature that needs the channel owner's token.
+- **Least privilege.** One login, the bot's own, with only the scopes its
+  features use. The channel owner's token is never needed.
 - **No echo.** A command argument that can't be a Twitch username is never
   repeated back into chat.
 - **Local-only config editor.** It listens on loopback, accepts only local
@@ -73,15 +72,13 @@ Requires Go 1.27.4 or newer.
 4. Log in: `./bin/lightspeed --auth`, then open the printed URL on any device.
    The bot chats as whichever Twitch account approves it, so log in to Twitch
    as the bot's account first (or as yourself, to run it on your own account).
-   The stimulus redeem also needs `./bin/lightspeed --auth-broadcaster`,
-   approved by the channel owner. Everything else works without it.
 5. Make the bot a moderator in your channel (not needed on your own account),
    then run `./bin/lightspeed`.
 
 Tokens refresh on their own. If Twitch rejects the saved login (it was revoked,
 or the bot sat unused for over 30 days), the bot stops and asks for `--auth`
 again. The config editor rewrites `config.toml` without its comments, and
-timers, event messages and the stimulus redeem are edited in the file directly.
+timers and event messages are edited in the file directly.
 Restart the bot to apply changes.
 
 ## Layout

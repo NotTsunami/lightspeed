@@ -208,9 +208,8 @@ func (b *Bot) addPointsAll(m Message, amount int64, cur string) {
 }
 
 // grantAll credits amount to everyone in chat except excluded logins, and
-// returns how many it credited. It backs "!addpoints all" and the stimulus
-// redeem. An empty or unavailable chatter list is an error, so the caller can
-// report or refund instead of crediting nobody.
+// returns how many it credited. An empty or unavailable chatter list is an
+// error, so the caller can report it instead of crediting nobody.
 func (b *Bot) grantAll(ctx context.Context, amount int64) (credited int64, err error) {
 	if b.chatters == nil {
 		return 0, errors.New("chatter list unavailable")

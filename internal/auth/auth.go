@@ -54,13 +54,6 @@ var BotScopes = []string{
 	"moderator:read:chatters",
 }
 
-// BroadcasterScopes are granted by the channel owner, into a separate token
-// (`lightspeed --auth-broadcaster`). Only the stimulus redeem needs it.
-var BroadcasterScopes = []string{
-	// The stimulus reward and its redemptions.
-	"channel:manage:redemptions",
-}
-
 var (
 	// ErrNoToken means no token is cached; run the device login.
 	ErrNoToken = errors.New("no stored token; run the device login flow")
@@ -69,10 +62,6 @@ var (
 	// revoked, or sat unused past the refresh token's lifetime). Retrying cannot
 	// help; the device login must be run again.
 	ErrReauthRequired = errors.New("the saved Twitch login is no longer valid")
-
-	// ErrWrongAccount means a device login was approved by a different account
-	// than the one required.
-	ErrWrongAccount = errors.New("approved by the wrong Twitch account")
 
 	// errInvalidToken is Twitch's answer to validating a dead access token.
 	errInvalidToken = errors.New("access token is not valid")
@@ -268,10 +257,8 @@ func (m *Manager) RunRefresher(ctx context.Context) error {
 }
 
 // DeviceLogin prints a URL and code, polls until the user approves, caches the
-// token, and returns the account that approved. When wantLogin is set, that
-// account must be the one approving: any other fails with ErrWrongAccount and
-// its token is not saved.
-func (m *Manager) DeviceLogin(ctx context.Context, wantLogin string) (Identity, error) {
+// token, and returns the account that approved.
+func (m *Manager) DeviceLogin(ctx context.Context) (Identity, error) {
 	var dc struct {
 		DeviceCode      string `json:"device_code"`
 		UserCode        string `json:"user_code"`
@@ -319,9 +306,6 @@ func (m *Manager) DeviceLogin(ctx context.Context, wantLogin string) (Identity, 
 			id, err := m.validate(ctx, t.AccessToken)
 			if err != nil {
 				return Identity{}, fmt.Errorf("check the new token: %w", err)
-			}
-			if wantLogin != "" && !strings.EqualFold(id.Login, wantLogin) {
-				return id, fmt.Errorf("%w: %s approved, but it must be %s", ErrWrongAccount, id.Login, wantLogin)
 			}
 			return id, m.update(t)
 		}
