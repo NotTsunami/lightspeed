@@ -2,10 +2,15 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -19,5 +24,39 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+      - run: go build ./...
       - run: go vet ./...
-      - run: go test ./...
+      # The race detector needs a C compiler, which the Windows runner doesn't
+      # promise.
+      - if: runner.os != 'Windows'
+        run: go test -race ./...
+      - if: runner.os == 'Windows'
+        run: go test ./...
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "not gofmt-formatted:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: go.mod and go.sum are tidy
+        run: go mod tidy -diff
+      - name: staticcheck
+        run: go run honnef.co/go/tools/cmd/staticcheck@latest ./...
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - name: Config editor script parses
+        run: node --check internal/webui/static/app.js
+      # Builds every release target, so a platform that stops compiling is
+      # caught here rather than when a tag is pushed.
+      - name: Release archives build
+        run: scripts/package.sh v0.0.0-ci
