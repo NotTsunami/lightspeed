@@ -243,7 +243,7 @@ func (b *Bot) safeOnMessage(m Message) {
 func (b *Bot) onMessage(m Message) {
 	// With ignore_shared_chat, a shared-chat session only feeds loyalty, and
 	// viewers from the other channels (a different source room) earn nothing.
-	shared := b.cfg.Twitch.IgnoreSharedChat && (b.sharedChat.Load() || m.SourceRoomID != "")
+	shared := b.quiet() || (b.cfg.Twitch.IgnoreSharedChat && m.SourceRoomID != "")
 	foreign := shared && m.SourceRoomID != "" && m.SourceRoomID != m.RoomID
 
 	isSub := hasAnyBadge(m.User.Badges, "subscriber", "founder")

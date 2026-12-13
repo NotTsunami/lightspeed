@@ -12,12 +12,12 @@ type timer struct {
 	postedAt int64
 }
 
-// tick posts the timer's message if the stream is live and enough chat has
-// arrived since its last post. At least one line always must: a timer that
-// answers only itself is spam.
+// tick posts the timer's message if the stream is live, no shared-chat
+// session is being ignored, and enough chat has arrived since its last post.
+// At least one line always must: a timer that answers only itself is spam.
 func (b *Bot) tick(t *timer) {
 	lines := b.chatLines.Load()
-	if !b.Live() || lines-t.postedAt < int64(max(t.MinChatLines, 1)) {
+	if !b.Live() || b.quiet() || lines-t.postedAt < int64(max(t.MinChatLines, 1)) {
 		return
 	}
 	t.postedAt = lines

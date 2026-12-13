@@ -104,9 +104,10 @@ func (b *Bot) followAlertAllowed(now time.Time) bool {
 }
 
 // announce posts an event line with the given placeholder pairs plus
-// {channel}. A blank template or disabled events posts nothing.
+// {channel}. A blank template, disabled events or a shared-chat session posts
+// nothing.
 func (b *Bot) announce(tmpl string, pairs ...string) {
-	if !b.cfg.Events.Enabled || strings.TrimSpace(tmpl) == "" {
+	if !b.cfg.Events.Enabled || strings.TrimSpace(tmpl) == "" || b.quiet() {
 		return
 	}
 	pairs = append(pairs, "{channel}", b.cfg.Twitch.Channel)

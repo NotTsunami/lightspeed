@@ -51,6 +51,45 @@ func TestSharedChatGate(t *testing.T) {
 	}
 }
 
+// TestSharedChatSilencesEverything: during an ignored session the bot posts
+// nothing on its own either (timers, alerts, raid shoutouts), though it still
+// records what the events say. Opting in to shared chat lets them through.
+func TestSharedChatSilencesEverything(t *testing.T) {
+	for _, ignore := range []bool{true, false} {
+		b, st, tw := newBot(t, func(c *config.Config) {
+			c.Twitch.IgnoreSharedChat = ignore
+			c.Events = config.EventsConfig{Enabled: true, FollowMessage: "thanks {user}", SubMessage: "sub {user}", RaidMessage: "raid {user}"}
+			c.Shoutout.MinRaidViewers = 1
+		})
+		b.SetLive(true)
+		b.SetSharedChat(true)
+
+		b.HandleEvent(chatEvent("7", "viewer", "hello", nil))
+		b.tick(&timer{TimerConfig: config.TimerConfig{Name: "t", Message: "socials", IntervalSeconds: 60}})
+		b.HandleEvent(eventsub.Event{Type: "channel.follow", UserID: "90", UserLogin: "newbie", UserName: "newbie"})
+		b.HandleEvent(eventsub.Event{Type: "channel.chat.notification", NoticeType: "sub", UserID: "91", UserLogin: "subber", UserName: "subber"})
+		b.HandleEvent(eventsub.Event{Type: "channel.raid", FromBroadcasterLogin: "raider", FromBroadcasterName: "raider", Viewers: 10})
+
+		if !ignore {
+			// The timer, the follow, the sub, the raid, and the raid's shoutout.
+			var lines []string
+			eventually(t, "five lines with shared chat on", func() bool {
+				lines = append(lines, queued(b)...)
+				return len(lines) == 5
+			})
+			continue
+		}
+		b.jobs.Wait()
+		noLine(t, b)
+		if calls := tw.shoutoutCalls(); len(calls) != 0 {
+			t.Errorf("a native shoutout was fired during an ignored session: %v", calls)
+		}
+		if !st.Get("90", "").IsFollower || !st.Get("91", "").IsSub {
+			t.Error("the follow and the sub should still be recorded")
+		}
+	}
+}
+
 func TestStatsCommand(t *testing.T) {
 	b, st, _ := newBot(t, nil)
 	st.AddPoints("7", "viewer", 5000)

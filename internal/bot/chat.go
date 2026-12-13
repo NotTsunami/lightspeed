@@ -75,6 +75,13 @@ func (b *Bot) SetLive(live bool) {
 // Live reports whether the stream is live.
 func (b *Bot) Live() bool { return b.live.Load() }
 
+// quiet reports whether the bot posts nothing of its own accord: during a
+// shared-chat session with ignore_shared_chat, a timer, alert or shoutout
+// would reach every channel in the session.
+func (b *Bot) quiet() bool {
+	return b.cfg.Twitch.IgnoreSharedChat && b.sharedChat.Load()
+}
+
 // SetSharedChat records whether a shared-chat session is active.
 func (b *Bot) SetSharedChat(active bool) {
 	if b.sharedChat.Swap(active) != active {
@@ -138,7 +145,7 @@ func (b *Bot) shoutout(ctx context.Context, login string, onFail func(string)) {
 // raidShoutout shouts out a raider when configured.
 func (b *Bot) raidShoutout(ev eventsub.Event) {
 	sc := b.cfg.Shoutout
-	if !sc.Enabled || !sc.AutoOnRaid || ev.FromBroadcasterLogin == "" {
+	if !sc.Enabled || !sc.AutoOnRaid || ev.FromBroadcasterLogin == "" || b.quiet() {
 		return
 	}
 	if ev.Viewers < sc.MinRaidViewers {
