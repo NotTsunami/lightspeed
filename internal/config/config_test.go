@@ -287,9 +287,17 @@ func TestEventMessagesNormalize(t *testing.T) {
 // TestTimerValidation requires a positive interval and a non-empty message.
 func TestTimerValidation(t *testing.T) {
 	c := baseValid()
-	c.Timers = []TimerConfig{{Name: "t", IntervalSeconds: 0, Message: "hi"}}
+	for _, interval := range []int{0, -5, MinTimerInterval - 1} {
+		c.Timers = []TimerConfig{{Name: "t", IntervalSeconds: interval, Message: "hi"}}
+		if err := c.Validate(); err == nil {
+			t.Fatalf("interval %d accepted; a timer that fast spams the channel", interval)
+		}
+	}
+
+	c = baseValid()
+	c.Timers = []TimerConfig{{Name: "t", IntervalSeconds: 60, Message: "hi", MinChatLines: -1}}
 	if err := c.Validate(); err == nil {
-		t.Fatalf("expected error for non-positive interval")
+		t.Fatalf("expected error for negative min_chat_lines")
 	}
 
 	c = baseValid()

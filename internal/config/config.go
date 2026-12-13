@@ -188,12 +188,20 @@ type CustomCommand struct {
 	ModOnly         bool   `toml:"mod_only"`
 }
 
-// TimerConfig is a message posted on a fixed interval while live.
+// TimerConfig is a message posted on a fixed interval while live, provided
+// chat has moved since the timer last posted.
 type TimerConfig struct {
 	Name            string `toml:"name"`
-	IntervalSeconds int    `toml:"interval_seconds"`
+	IntervalSeconds int    `toml:"interval_seconds"` // at least MinTimerInterval
 	Message         string `toml:"message"`
+	// MinChatLines is how many chat messages must arrive between two posts.
+	// At least one always must, so a timer never talks to an empty chat.
+	MinChatLines int `toml:"min_chat_lines"`
 }
+
+// MinTimerInterval is the shortest timer interval, in seconds. Anything
+// faster is the bot spamming its own channel.
+const MinTimerInterval = 60
 
 // LoyaltyConfig controls the loyalty module: the points economy and the
 // games that wager it (tuned in GambleConfig and DuelConfig). Enabled switches
@@ -569,8 +577,11 @@ func (c *Config) Validate() error {
 		seen[cc.Name] = true
 	}
 	for _, t := range c.Timers {
-		if t.IntervalSeconds <= 0 {
-			return fmt.Errorf("timer %q needs interval_seconds > 0", t.Name)
+		if t.IntervalSeconds < MinTimerInterval {
+			return fmt.Errorf("timer %q needs interval_seconds of at least %d", t.Name, MinTimerInterval)
+		}
+		if t.MinChatLines < 0 {
+			return fmt.Errorf("timer %q needs min_chat_lines >= 0", t.Name)
 		}
 		if t.Message == "" {
 			return fmt.Errorf("timer %q has an empty message", t.Name)

@@ -61,6 +61,8 @@ type Bot struct {
 
 	live       atomic.Bool
 	sharedChat atomic.Bool
+	// chatLines counts the channel's chat messages, which timers wait on.
+	chatLines atomic.Int64
 	// elevated is whether the bot is the broadcaster, a moderator or a VIP,
 	// which sets its chat rate limit.
 	elevated atomic.Bool
@@ -170,8 +172,8 @@ func (b *Bot) Run(events func(context.Context) error) {
 	if b.cfg.Loyalty.Enabled {
 		loops.Go(b.pollChatters)
 	}
-	for _, t := range b.cfg.Timers {
-		loops.Go(func() { b.runTimer(t) })
+	for i, t := range b.cfg.Timers {
+		loops.Go(func() { b.runTimer(t, timerOffset(t, i, len(b.cfg.Timers))) })
 	}
 	loops.Go(b.runJanitor)
 	b.runSender()
@@ -235,6 +237,7 @@ func (b *Bot) onMessage(m Message) {
 	isSub := hasAnyBadge(m.User.Badges, "subscriber", "founder")
 
 	if !foreign {
+		b.chatLines.Add(1)
 		b.loyalty.MarkActive(m.User.ID, m.User.Name)
 		b.store.MarkSeen(m.User.ID, m.User.Name, isSub)
 		b.resolveFollower(m.User.ID, m.User.Name)

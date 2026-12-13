@@ -40,10 +40,13 @@ prefix = "!"
 # name = "hugs"
 # response = "{user} has given out {count} hugs!"
 
-# Recurring messages, posted only while live.
+# Recurring messages, posted only while live and only if chat has moved since
+# the timer last posted. interval_seconds is at least 60. min_chat_lines is how
+# many chat messages must arrive between two posts (at least one always must).
 # [[timers]]
 # name = "socials"
 # interval_seconds = 1800
+# min_chat_lines = 5
 # message = "Follow on socials! Type !socials for links."
 
 [loyalty]

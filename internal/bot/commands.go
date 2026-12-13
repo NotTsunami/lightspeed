@@ -280,19 +280,3 @@ func (b *Bot) expand(cc config.CustomCommand, m Message) string {
 	}
 	return out
 }
-
-// runTimer posts one timer's message on its interval while the stream is live.
-func (b *Bot) runTimer(t config.TimerConfig) {
-	ticker := time.NewTicker(time.Duration(t.IntervalSeconds) * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-b.ctx.Done():
-			return
-		case <-ticker.C:
-			if b.Live() {
-				b.say(t.Message)
-			}
-		}
-	}
-}
