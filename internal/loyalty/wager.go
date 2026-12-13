@@ -138,7 +138,6 @@ const maxAmount = 1e18
 // Result describes a settled wager.
 type Result struct {
 	Won    bool
-	Wager  int64
 	Payout int64 // credited on a win
 	Delta  int64 // net change
 }
@@ -146,7 +145,7 @@ type Result struct {
 // Play resolves a wager. A win pays wager * payoutMultiplier.
 func Play(wager int64, winChance, payoutMultiplier float64) Result {
 	won := rand.Float64() < winChance
-	r := Result{Won: won, Wager: wager}
+	r := Result{Won: won}
 	if won {
 		r.Payout = int64(min(float64(wager)*payoutMultiplier, maxAmount))
 		r.Delta = r.Payout - wager

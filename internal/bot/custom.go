@@ -205,8 +205,9 @@ func commandResponse(text, prefix string) (response, problem string) {
 		return "", "a command needs a response."
 	case utf8.RuneCountInString(text) > maxResponseRunes:
 		return "", fmt.Sprintf("that response is too long; keep it under %d characters.", maxResponseRunes)
-	// '/' and '.' are Twitch's own commands. The prefix would have the bot, a
-	// moderator, run a bot command for whoever typed this one.
+	// '/' and '.' are Twitch's own commands. Lightspeed ignores its own lines,
+	// but another bot in the channel sharing the prefix would take one starting
+	// with it as a command from this bot, a moderator.
 	case chattext.StartsWithCommandSigil(start) || strings.HasPrefix(start, prefix):
 		return "", fmt.Sprintf("a response can't start with '/', '.' or %s.", prefix)
 	}

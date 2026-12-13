@@ -16,7 +16,6 @@ import (
 type Action string
 
 const (
-	ActionNone    Action = "none"
 	ActionWarn    Action = "warn"
 	ActionDelete  Action = "delete"
 	ActionTimeout Action = "timeout"
