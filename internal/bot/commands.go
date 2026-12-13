@@ -181,7 +181,11 @@ func (b *Bot) cmdAddPoints(m Message, args []string) {
 			b.reply(m, "I don't know @"+target+" yet. They need to chat first.")
 			return
 		}
-		newBal := b.store.AddPoints(u.ID, u.Login, amount)
+		newBal, ok := b.store.AddPoints(u.ID, u.Login, amount)
+		if !ok {
+			b.reply(m, "I couldn't update that balance. Try again.")
+			return
+		}
 		verb, prep, shown := pointsVerb(amount)
 		b.reply(m, fmt.Sprintf("%s %d %s %s @%s. balance: %d.", verb, shown, cur, prep, u.Login, newBal))
 	})
@@ -225,8 +229,9 @@ func (b *Bot) grantAll(ctx context.Context, amount int64) (credited int64, err e
 		if b.loyalty.Blocked(u.Login) {
 			continue
 		}
-		b.store.AddPoints(u.ID, u.Login, amount)
-		credited++
+		if _, ok := b.store.AddPoints(u.ID, u.Login, amount); ok {
+			credited++
+		}
 	}
 	return credited, nil
 }

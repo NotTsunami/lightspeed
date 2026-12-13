@@ -153,8 +153,9 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-// getOrLoadLocked returns the cached user, loading or creating it. Caller must
-// hold s.mu.
+// getOrLoadLocked returns the cached user, loading or creating it. It returns
+// nil when the row can't be read: the caller must then change nothing, since a
+// blank stand-in would later overwrite the real balance. Caller must hold s.mu.
 func (s *Store) getOrLoadLocked(id, login string) *User {
 	if c, ok := s.cache[id]; ok {
 		return s.touchLocked(c, login)
@@ -170,22 +171,18 @@ func (s *Store) getOrLoadLocked(id, login string) *User {
 		return s.touchLocked(c, login)
 	}
 
-	u := &loaded
-	u.ID = id
-	if login != "" {
-		u.Login = login
-	}
 	if err != nil {
-		// Caching a blank stand-in would later overwrite the real balance, so
-		// return an uncached row; changes to it are dropped and the next access
-		// retries the read.
-		log().Errorw("could not load user; this change will not be saved", "user", login, "user_id", id, "err", err)
-		return u
+		log().Errorw("could not load user; nothing was changed", "user", login, "user_id", id, "err", err)
+		return nil
+	}
+	loaded.ID = id
+	if login != "" {
+		loaded.Login = login
 	}
 	if !found {
 		s.dirty[id] = struct{}{} // brand-new user: persist it
 	}
-	c := &cached{User: *u, touched: time.Now()}
+	c := &cached{User: loaded, touched: time.Now()}
 	s.cache[id] = c
 	return &c.User
 }
@@ -277,11 +274,15 @@ func scanUser(row *sql.Row) (User, error) {
 	return u, nil
 }
 
-// Get returns a copy of a user's state, creating it if absent.
+// Get returns a copy of a user's state, creating it if absent. A user that
+// can't be read comes back empty.
 func (s *Store) Get(id, login string) User {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return *s.getOrLoadLocked(id, login)
+	if u := s.getOrLoadLocked(id, login); u != nil {
+		return *u
+	}
+	return User{ID: id, Login: login}
 }
 
 // GetByLogin finds a user by login, flushing first so recent chatters are
@@ -318,27 +319,33 @@ func addSat(a, b int64) int64 {
 	return sum
 }
 
-// AddPoints adjusts a user's balance and returns the new balance.
-func (s *Store) AddPoints(id, login string, delta int64) int64 {
+// AddPoints adjusts a user's balance, which never goes below zero, and returns
+// the new balance. ok is false when the user couldn't be read and nothing
+// changed.
+func (s *Store) AddPoints(id, login string, delta int64) (balance int64, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u := s.getOrLoadLocked(id, login)
+	if u == nil {
+		return 0, false
+	}
 	u.Points = max(addSat(u.Points, delta), 0)
 	s.dirty[id] = struct{}{}
-	return u.Points
+	return u.Points, true
 }
 
 // Award adds watched to the user's watch time and points(u) to their balance
-// in one locked step, and returns the new balance. points sees the user's
-// current sub and follower status.
-func (s *Store) Award(id, login string, watched time.Duration, points func(User) int64) int64 {
+// in one locked step. points sees the user's current sub and follower status.
+func (s *Store) Award(id, login string, watched time.Duration, points func(User) int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u := s.getOrLoadLocked(id, login)
+	if u == nil {
+		return
+	}
 	u.WatchSeconds = addSat(u.WatchSeconds, int64(watched/time.Second))
 	u.Points = max(addSat(u.Points, points(*u)), 0)
 	s.dirty[id] = struct{}{}
-	return u.Points
 }
 
 // TryWager deducts a wager if the user can afford it, returning the new
@@ -347,6 +354,9 @@ func (s *Store) TryWager(id, login string, wager int64) (int64, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u := s.getOrLoadLocked(id, login)
+	if u == nil {
+		return 0, false
+	}
 	if wager <= 0 || u.Points < wager {
 		return u.Points, false
 	}
@@ -356,11 +366,15 @@ func (s *Store) TryWager(id, login string, wager int64) (int64, bool) {
 }
 
 // SettleWager credits winnings (0 on a loss), adds the bet to the user's
-// gamble record, and returns the new balance.
+// gamble record, and returns the new balance. Call it right after TryWager,
+// which leaves the user cached.
 func (s *Store) SettleWager(id string, wager, payout int64, won bool) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u := s.getOrLoadLocked(id, "")
+	if u == nil {
+		return 0
+	}
 	g := &u.Gamble
 	g.Bets++
 	if won {
@@ -380,19 +394,18 @@ func (s *Store) SettleWager(id string, wager, payout int64, won bool) int64 {
 
 // Transfer moves points between users atomically, returning the sender's new
 // balance and whether it happened. It refuses non-positive amounts, self
-// transfers, overdrafts, and recipient overflow.
+// transfers, overdrafts, recipient overflow, and a user that can't be read.
 func (s *Store) Transfer(fromID, fromLogin, toID, toLogin string, amount int64) (int64, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if amount <= 0 || fromID == toID {
-		from := s.getOrLoadLocked(fromID, fromLogin)
-		return from.Points, false
-	}
 	// Load both first: getOrLoadLocked may release s.mu on a miss, and the check
 	// and update below must run under one hold.
 	to := s.getOrLoadLocked(toID, toLogin)
 	from := s.getOrLoadLocked(fromID, fromLogin)
-	if from.Points < amount {
+	if from == nil {
+		return 0, false
+	}
+	if to == nil || amount <= 0 || fromID == toID || from.Points < amount {
 		return from.Points, false
 	}
 	// Reject rather than saturate, which would destroy points.
@@ -422,6 +435,9 @@ func (s *Store) SetSub(id, login string, isSub bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u := s.getOrLoadLocked(id, login)
+	if u == nil {
+		return
+	}
 	u.IsSub = isSub
 	s.dirty[id] = struct{}{}
 }
@@ -431,6 +447,9 @@ func (s *Store) SetFollower(id, login string, isFollower bool) (was bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u := s.getOrLoadLocked(id, login)
+	if u == nil {
+		return false
+	}
 	was = u.IsFollower
 	u.IsFollower = isFollower
 	s.dirty[id] = struct{}{}
@@ -444,6 +463,9 @@ func (s *Store) MarkSeen(id, login string, isSub bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u := s.getOrLoadLocked(id, login)
+	if u == nil {
+		return
+	}
 	u.LastSeen = time.Now().Unix()
 	u.IsSub = isSub
 	s.dirty[id] = struct{}{}

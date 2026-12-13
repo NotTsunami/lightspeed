@@ -27,7 +27,7 @@ func TestAddPointsSaturates(t *testing.T) {
 
 	st := openTemp(t)
 	st.AddPoints("u", "login", math.MaxInt64)
-	if got := st.AddPoints("u", "login", 1_000_000); got != math.MaxInt64 {
+	if got, _ := st.AddPoints("u", "login", 1_000_000); got != math.MaxInt64 {
 		t.Fatalf("balance = %d, want MaxInt64 (%d)", got, int64(math.MaxInt64))
 	}
 }
@@ -112,7 +112,8 @@ func TestAwardPersistsWatchTime(t *testing.T) {
 		return 10
 	}
 	st.Award("u1", "alice", 5*time.Minute, points)
-	if bal := st.Award("u1", "alice", 5*time.Minute, points); bal != 40 {
+	st.Award("u1", "alice", 5*time.Minute, points)
+	if bal := st.Get("u1", "").Points; bal != 40 {
 		t.Fatalf("balance = %d, want 40 (sub rate twice)", bal)
 	}
 	if err := st.Close(); err != nil {
@@ -173,6 +174,47 @@ func TestTransfer(t *testing.T) {
 	}
 	if got := st.Get("rich", "rich").Points; got != math.MaxInt64 {
 		t.Fatalf("recipient balance mutated on rejected transfer = %d", got)
+	}
+}
+
+// TestUnreadableUserChangesNothing: when a viewer's row can't be read, no
+// change is applied anywhere. A transfer in particular must not take points
+// from the sender and drop the recipient's credit.
+func TestUnreadableUserChangesNothing(t *testing.T) {
+	st := openTemp(t)
+	st.AddPoints("a", "alice", 100)
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	// alice is cached; bob is not, and reading him now fails.
+	st.db.Close()
+
+	if bal, ok := st.Transfer("a", "alice", "b", "bob", 30); ok || bal != 100 {
+		t.Fatalf("transfer to an unreadable user: ok=%v, sender balance %d; want refused and 100", ok, bal)
+	}
+	if _, ok := st.Transfer("b", "bob", "a", "alice", 30); ok {
+		t.Fatal("transfer from an unreadable user was allowed")
+	}
+	if _, ok := st.AddPoints("b", "bob", 50); ok {
+		t.Fatal("AddPoints reported success for an unreadable user")
+	}
+	if _, ok := st.TryWager("b", "bob", 5); ok {
+		t.Fatal("TryWager reported success for an unreadable user")
+	}
+	st.Award("b", "bob", time.Minute, func(User) int64 { return 5 })
+	st.SetSub("b", "bob", true)
+	st.MarkSeen("b", "bob", true)
+	if st.SetFollower("b", "bob", true) {
+		t.Fatal("SetFollower reported a previous follow for an unreadable user")
+	}
+	if u := st.Get("b", "bob"); u.Points != 0 || u.IsSub {
+		t.Fatalf("unreadable user picked up state: %+v", u)
+	}
+	if got := st.Get("a", "alice").Points; got != 100 {
+		t.Fatalf("sender balance = %d, want 100", got)
+	}
+	if n := st.CacheSize(); n != 1 {
+		t.Fatalf("cache holds %d users, want only alice (no stand-in for bob)", n)
 	}
 }
 
