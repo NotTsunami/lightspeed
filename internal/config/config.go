@@ -272,20 +272,22 @@ type FiltersConfig struct {
 	PermitSeconds int `toml:"permit_seconds"`
 }
 
-// FilterPreset names a built-in rule bundle implemented in package filters.
+// FilterPreset is a built-in rule bundle, implemented in package filters. The
+// config UI reads this list from the server.
 type FilterPreset struct {
-	Name        string
-	Description string
+	Name        string `json:"name"`
+	Label       string `json:"label"`
+	Description string `json:"description"`
 }
 
 // FilterPresets are the built-in presets, in UI display order. A filters test
 // checks each has an implementation.
 var FilterPresets = []FilterPreset{
-	{"profanity", "Block a built-in list of common profanity (evasion-resistant)."},
-	{"ascii_spam", "Block messages that are mostly symbols / ASCII art."},
-	{"caps_spam", "Block messages that are mostly capital letters (shouting)."},
-	{"repeated_chars", "Block long runs of one repeated character (floods)."},
-	{"link_spam", "Block messages containing URLs."},
+	{"profanity", "Profanity", "A built-in list of common profanity, resistant to evasion."},
+	{"ascii_spam", "ASCII / symbol spam", "Messages that are mostly symbols or text art. Emotes don't count."},
+	{"caps_spam", "Excessive caps", "Messages that are mostly capital letters. Emotes don't count."},
+	{"repeated_chars", "Repeated characters", "Long runs of one repeated character."},
+	{"link_spam", "Links", "Messages containing URLs. A mod's !permit lets one viewer through."},
 }
 
 func isFilterPreset(name string) bool {

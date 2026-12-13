@@ -56,6 +56,32 @@ func TestCommandsEndpointServesRegistry(t *testing.T) {
 	}
 }
 
+// TestPresetsEndpointServesRegistry: the page draws its preset toggles from
+// the same list the config is validated against.
+func TestPresetsEndpointServesRegistry(t *testing.T) {
+	s := NewServer(filepath.Join(t.TempDir(), "config.toml"))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/presets", nil)
+	req.Host, req.RemoteAddr = "127.0.0.1:8077", "127.0.0.1:50000"
+	s.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	var got []config.FilterPreset
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(got) != len(config.FilterPresets) {
+		t.Fatalf("presets = %+v", got)
+	}
+	for i, p := range got {
+		if p != config.FilterPresets[i] || p.Label == "" || p.Description == "" {
+			t.Errorf("preset %d = %+v, want %+v with a label and description", i, p, config.FilterPresets[i])
+		}
+	}
+}
+
 func TestPostValidConfigPersists(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.toml")
@@ -358,6 +384,8 @@ func TestRoutes(t *testing.T) {
 		{http.MethodGet, "/", http.StatusOK},
 		{http.MethodGet, "/app.js", http.StatusOK},
 		{http.MethodGet, "/api/config", http.StatusOK},
+		{http.MethodGet, "/api/commands", http.StatusOK},
+		{http.MethodGet, "/api/presets", http.StatusOK},
 		{http.MethodPut, "/api/config", http.StatusMethodNotAllowed},
 		{http.MethodDelete, "/api/config", http.StatusMethodNotAllowed},
 		{http.MethodGet, "/api/health", http.StatusNotFound},

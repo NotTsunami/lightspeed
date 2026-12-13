@@ -42,9 +42,12 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/config", s.getConfig)
 	mux.HandleFunc("POST /api/config", s.saveConfig)
-	// The command registry, so the page keeps no copy of it.
+	// The command and preset registries, so the page keeps no copy of them.
 	mux.HandleFunc("GET /api/commands", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, config.BuiltinCommands)
+	})
+	mux.HandleFunc("GET /api/presets", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, config.FilterPresets)
 	})
 	mux.Handle("GET /", http.FileServerFS(static))
 	// Cross-site POSTs come from this machine with a loopback Host, so localOnly

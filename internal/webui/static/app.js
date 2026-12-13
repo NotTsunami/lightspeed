@@ -59,14 +59,8 @@ document.addEventListener("input", (e) => {
 });
 
 // ── Filter presets ──────────────────────────────────────────
-// Names must match config.FilterPresets; the server rejects unknown ones.
-const FILTER_PRESETS = [
-  ["profanity", "Profanity", "Built-in list of common profanity (evasion-resistant)."],
-  ["ascii_spam", "ASCII / symbol spam", "Messages that are mostly symbols or ASCII art."],
-  ["caps_spam", "Excessive caps", "Messages that are mostly capital letters (shouting)."],
-  ["repeated_chars", "Repeated characters", "Long runs of one repeated character (floods)."],
-  ["link_spam", "Links", "Messages containing URLs."],
-];
+// Loaded from /api/presets: [{name, label, description}].
+let FILTER_PRESETS = [];
 
 const presetsEl = document.getElementById("filter-presets");
 
@@ -74,7 +68,7 @@ const presetsEl = document.getElementById("filter-presets");
 function applyFilterPresets(enabled) {
   const on = new Set(enabled);
   presetsEl.textContent = "";
-  for (const [name, label, desc] of FILTER_PRESETS) {
+  for (const { name, label, description } of FILTER_PRESETS) {
     const wrap = document.createElement("div");
     wrap.className = "module";
     const tid = "preset-" + name;
@@ -93,7 +87,7 @@ function applyFilterPresets(enabled) {
 
     const p = document.createElement("p");
     p.className = "module-desc";
-    p.textContent = desc;
+    p.textContent = description;
 
     wrap.append(toggle, p);
     presetsEl.appendChild(wrap);
@@ -102,7 +96,7 @@ function applyFilterPresets(enabled) {
 
 // The checked presets, in display order.
 function collectFilterPresets() {
-  return FILTER_PRESETS.map(([name]) => name).filter(
+  return FILTER_PRESETS.map(({ name }) => name).filter(
     (name) => presetsEl.querySelector(`[data-preset="${name}"]`)?.checked,
   );
 }
@@ -167,8 +161,9 @@ const customEmpty = document.getElementById("custom-empty");
 const addCustomBtn = document.getElementById("add-custom");
 let rowSeq = 0;
 
-// Build one command row. Values go through DOM properties, never innerHTML, so
-// a stored response can't inject markup.
+// Build one command row. The markup below is fixed; every value from the
+// config is set through a DOM property afterwards, so a stored response can't
+// inject markup.
 function customRow(cmd = {}) {
   const row = document.createElement("div");
   row.className = "cmd";
@@ -269,13 +264,19 @@ async function load() {
   // form would replace it.
   saveBtn.disabled = true;
   try {
-    const [res, cmdRes] = await Promise.all([fetch("/api/config"), fetch("/api/commands")]);
+    const [res, cmdRes, presetRes] = await Promise.all([
+      fetch("/api/config"),
+      fetch("/api/commands"),
+      fetch("/api/presets"),
+    ]);
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
       throw new Error(body.error || `HTTP ${res.status}`);
     }
     if (!cmdRes.ok) throw new Error(`HTTP ${cmdRes.status} loading commands`);
+    if (!presetRes.ok) throw new Error(`HTTP ${presetRes.status} loading presets`);
     BUILTIN_COMMANDS = await cmdRes.json();
+    FILTER_PRESETS = await presetRes.json();
     const cfg = await res.json();
     populate(cfg);
     saveBtn.disabled = false;
