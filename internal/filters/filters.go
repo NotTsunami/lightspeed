@@ -24,16 +24,38 @@ const (
 
 // Result is the verdict on a message.
 type Result struct {
-	Blocked        bool
-	Action         Action
-	Reason         string
+	Blocked bool
+	Action  Action
+	// Reason and Warning are shown to the chatter: Reason on a timeout, Warning
+	// in chat when the action is a warning. Neither says which word or pattern
+	// matched, which would teach how to get around it.
+	Reason  string
+	Warning string
+	// Detail is for the log only.
+	Detail         string
 	TimeoutSeconds int
 }
 
-// wordSet is a group of blocked entries sharing one reason.
+// rule is one kind of blocked message, as the chatter is told about it.
+type rule struct {
+	reason  string // a timeout's reason
+	warning string // what a warning says in chat
+}
+
+var (
+	ruleWord      = rule{"blocked word", "watch your language."}
+	rulePattern   = rule{"blocked phrase", "watch your language."}
+	ruleProfanity = rule{"profanity", "watch your language."}
+	ruleSymbols   = rule{"symbol spam", "please ease up on the symbols."}
+	ruleCaps      = rule{"excessive caps", "please ease up on the caps."}
+	ruleRepeats   = rule{"repeated characters", "please don't flood the chat."}
+	ruleLinks     = rule{"links are not allowed", "links aren't allowed here."}
+)
+
+// wordSet is a group of blocked entries under one rule.
 type wordSet struct {
 	entries []entry
-	reason  string
+	rule    rule
 }
 
 // entry is one blocked word, or a phrase of consecutive words.
@@ -43,8 +65,8 @@ type entry []pattern
 // a leading or trailing * lets it sit inside a longer word ("bad*" also
 // matches "badly", "*bad*" matches "forbade"). Entries with nothing left to
 // match are dropped.
-func newWordSet(reason string, words []string) wordSet {
-	ws := wordSet{reason: reason}
+func newWordSet(r rule, words []string) wordSet {
+	ws := wordSet{rule: r}
 	for _, w := range words {
 		var e entry
 		for _, f := range strings.Fields(w) {
@@ -82,7 +104,10 @@ func (ws wordSet) matches(toks []token) bool {
 }
 
 // heuristic judges the raw message; it backs the non-word presets.
-type heuristic func(raw string) (blocked bool, reason string)
+type heuristic struct {
+	rule   rule
+	blocks func(raw string) bool
+}
 
 // Engine evaluates messages against the configured rules.
 type Engine struct {
@@ -101,7 +126,7 @@ func New(cfg config.FiltersConfig) *Engine {
 		action:         Action(cfg.ProfanityAction),
 		timeoutSeconds: cfg.TimeoutSeconds,
 	}
-	if user := newWordSet("blocked word", cfg.BlockedWords); len(user.entries) > 0 {
+	if user := newWordSet(ruleWord, cfg.BlockedWords); len(user.entries) > 0 {
 		e.wordSets = append(e.wordSets, user)
 	}
 	// Validation rejects bad patterns; skipping only matters in tests.
@@ -128,13 +153,13 @@ func (e *Engine) Check(message string) Result {
 	// Patterns see the raw message; use (?i) for case-insensitivity.
 	for _, re := range e.patterns {
 		if re.MatchString(message) {
-			return e.block("matched pattern " + re.String())
+			return e.block(rulePattern, "pattern "+re.String())
 		}
 	}
 
 	for _, h := range e.heuristics {
-		if blocked, reason := h(message); blocked {
-			return e.block(reason)
+		if h.blocks(message) {
+			return e.block(h.rule, "")
 		}
 	}
 
@@ -142,18 +167,20 @@ func (e *Engine) Check(message string) Result {
 		toks := tokenize(message)
 		for _, ws := range e.wordSets {
 			if ws.matches(toks) {
-				return e.block(ws.reason)
+				return e.block(ws.rule, "")
 			}
 		}
 	}
 	return Result{}
 }
 
-func (e *Engine) block(reason string) Result {
+func (e *Engine) block(r rule, detail string) Result {
 	return Result{
 		Blocked:        true,
 		Action:         e.action,
-		Reason:         reason,
+		Reason:         r.reason,
+		Warning:        r.warning,
+		Detail:         detail,
 		TimeoutSeconds: e.timeoutSeconds,
 	}
 }

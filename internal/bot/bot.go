@@ -281,11 +281,11 @@ const warnInterval = 30 * time.Second
 const timeoutInterval = 10 * time.Second
 
 func (b *Bot) applyModeration(m Message, res filters.Result) {
-	log().Infow("filter blocked message", "user", m.User.Name, "reason", res.Reason, "action", res.Action)
+	log().Infow("filter blocked message", "user", m.User.Name, "reason", res.Reason, "detail", res.Detail, "action", res.Action)
 	switch res.Action {
 	case filters.ActionWarn:
 		if b.warnCD.try(m.User.ID, warnInterval, time.Now()) {
-			b.reply(m, "watch your language.")
+			b.reply(m, res.Warning)
 		}
 	// Helix calls run async: messages are handled one at a time.
 	case filters.ActionTimeout:

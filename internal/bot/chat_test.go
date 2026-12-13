@@ -281,6 +281,22 @@ func TestWarnRepliesThrottled(t *testing.T) {
 	}
 }
 
+// TestWarningFitsTheRule: a warning names what the chatter did, not always
+// their language.
+func TestWarningFitsTheRule(t *testing.T) {
+	b, _, _ := newBot(t, func(c *config.Config) {
+		c.Filters = config.FiltersConfig{Enabled: true, ProfanityAction: "warn", Presets: []string{"link_spam", "caps_spam"}}
+	})
+	b.HandleEvent(chatEvent("7", "linker", "free stuff at example.com", nil))
+	if got := nextLine(t, b); got != "@linker links aren't allowed here." {
+		t.Errorf("link warning = %q", got)
+	}
+	b.HandleEvent(chatEvent("8", "shouter", "WHY IS NOBODY LISTENING TO ME", nil))
+	if got := nextLine(t, b); got != "@shouter please ease up on the caps." {
+		t.Errorf("caps warning = %q", got)
+	}
+}
+
 // TestLeadModeratorIsPrivileged: a lead moderator's badge replaces the
 // moderator badge, and must carry the same rights.
 func TestLeadModeratorIsPrivileged(t *testing.T) {

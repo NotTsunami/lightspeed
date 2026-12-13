@@ -10,12 +10,12 @@ import (
 // config.FilterPresets; presets_test.go checks.
 var presetBuilders = map[string]func(*Engine){
 	"profanity": func(e *Engine) {
-		e.wordSets = append(e.wordSets, newWordSet("profanity", profanityWords))
+		e.wordSets = append(e.wordSets, newWordSet(ruleProfanity, profanityWords))
 	},
-	"ascii_spam":     func(e *Engine) { e.heuristics = append(e.heuristics, asciiSpam) },
-	"caps_spam":      func(e *Engine) { e.heuristics = append(e.heuristics, capsSpam) },
-	"repeated_chars": func(e *Engine) { e.heuristics = append(e.heuristics, repeatedChars) },
-	"link_spam":      func(e *Engine) { e.heuristics = append(e.heuristics, linkSpam) },
+	"ascii_spam":     func(e *Engine) { e.heuristics = append(e.heuristics, heuristic{ruleSymbols, asciiSpam}) },
+	"caps_spam":      func(e *Engine) { e.heuristics = append(e.heuristics, heuristic{ruleCaps, capsSpam}) },
+	"repeated_chars": func(e *Engine) { e.heuristics = append(e.heuristics, heuristic{ruleRepeats, repeatedChars}) },
+	"link_spam":      func(e *Engine) { e.heuristics = append(e.heuristics, heuristic{ruleLinks, linkSpam}) },
 }
 
 // profanityWords is the profanity preset. Most entries are open at both ends
@@ -49,7 +49,7 @@ func isArtSymbol(r rune) bool {
 
 // asciiSpam blocks messages that are at least 60% art symbols (ASCII art,
 // block and Braille art, emoticon walls).
-func asciiSpam(raw string) (bool, string) {
+func asciiSpam(raw string) bool {
 	var symbols, considered int
 	for _, r := range raw {
 		if r == ' ' {
@@ -60,10 +60,7 @@ func asciiSpam(raw string) (bool, string) {
 			symbols++
 		}
 	}
-	if considered >= asciiSpamMinChars && symbols*10 >= considered*6 {
-		return true, "ascii/symbol spam"
-	}
-	return false, ""
+	return considered >= asciiSpamMinChars && symbols*10 >= considered*6
 }
 
 // capsSpamMinLetters exempts short exclamations like "LOL".
@@ -72,7 +69,7 @@ const capsSpamMinLetters = 10
 // capsSpam blocks messages whose letters are at least 70% uppercase. A
 // repeated word counts once, so a row of one emote ("LUL LUL LUL LUL") is not
 // shouting.
-func capsSpam(raw string) (bool, string) {
+func capsSpam(raw string) bool {
 	var letters, upper int
 	words := strings.Fields(raw)
 	for i, w := range words {
@@ -89,32 +86,28 @@ func capsSpam(raw string) (bool, string) {
 			}
 		}
 	}
-	if letters >= capsSpamMinLetters && upper*10 >= letters*7 {
-		return true, "excessive caps"
-	}
-	return false, ""
+	return letters >= capsSpamMinLetters && upper*10 >= letters*7
 }
 
 // maxCharRun is the run of one character that counts as a flood.
 const maxCharRun = 20
 
-// repeatedChars blocks a run of maxCharRun identical characters. It reads the
-// raw message, before normalize collapses runs.
-func repeatedChars(raw string) (bool, string) {
+// repeatedChars blocks a run of maxCharRun identical characters.
+func repeatedChars(raw string) bool {
 	var run int
 	var prev rune
 	for i, r := range raw {
 		if i > 0 && r == prev {
 			run++
 			if run >= maxCharRun {
-				return true, "repeated characters"
+				return true
 			}
 		} else {
 			run = 1
 			prev = r
 		}
 	}
-	return false, ""
+	return false
 }
 
 // urlPattern matches http(s)/www URLs and bare hosts with a common TLD. It is
@@ -122,11 +115,8 @@ func repeatedChars(raw string) (bool, string) {
 // and contain a letter, so "lol...gg" and "v2.0.dev" are not links.
 var urlPattern = regexp.MustCompile(`(?i)(https?://|www\.)\S+|\b(?:[a-z0-9-]+\.)*[a-z0-9-]*[a-z][a-z0-9-]*\.(?:com|net|org|io|gg|tv|co|me|ly|xyz|info|live|stream|dev|app|link)\b`)
 
-func linkSpam(raw string) (bool, string) {
+func linkSpam(raw string) bool {
 	// Every link has a dot or a scheme; most messages have neither, and skip
 	// the regexp.
-	if (strings.Contains(raw, ".") || strings.Contains(raw, "://")) && urlPattern.MatchString(raw) {
-		return true, "links not allowed"
-	}
-	return false, ""
+	return (strings.Contains(raw, ".") || strings.Contains(raw, "://")) && urlPattern.MatchString(raw)
 }

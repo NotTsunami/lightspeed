@@ -47,6 +47,40 @@ func TestProfanityPreset(t *testing.T) {
 	}
 }
 
+// TestVerdictSaysWhatButNotHow: the chatter is told which rule they broke, in
+// words that fit it, and never the word or pattern that matched.
+func TestVerdictSaysWhatButNotHow(t *testing.T) {
+	e := New(config.FiltersConfig{
+		Enabled: true, ProfanityAction: "timeout", TimeoutSeconds: 600,
+		BlockedWords:    []string{"secretword"},
+		BlockedPatterns: []string{`(?i)buy\s+followers`},
+		Presets:         []string{"profanity", "ascii_spam", "caps_spam", "repeated_chars", "link_spam"},
+	})
+	for msg, want := range map[string]rule{
+		"secretword":                    ruleWord,
+		"Buy  Followers today":          rulePattern,
+		"what the fuck":                 ruleProfanity,
+		"<><><><><><><>":                ruleSymbols,
+		"STOP SHOUTING AT EVERYONE":     ruleCaps,
+		"zzzzzzzzzzzzzzzzzzzzzzzzzzzzz": ruleRepeats,
+		"go to example.com now":         ruleLinks,
+	} {
+		res := e.Check(msg)
+		if !res.Blocked || res.Reason != want.reason || res.Warning != want.warning {
+			t.Errorf("%q: blocked %v, reason %q, warning %q; want %+v", msg, res.Blocked, res.Reason, res.Warning, want)
+		}
+		for _, shown := range []string{res.Reason, res.Warning} {
+			if strings.Contains(shown, "secretword") || strings.Contains(shown, "followers") {
+				t.Errorf("%q: the chatter is shown what matched: %q", msg, shown)
+			}
+		}
+	}
+	// The log still gets the pattern.
+	if d := e.Check("buy followers").Detail; !strings.Contains(d, "followers") {
+		t.Errorf("detail = %q, want the pattern for the log", d)
+	}
+}
+
 func TestAsciiSpamPreset(t *testing.T) {
 	e := presetEngine("ascii_spam")
 	if !e.Check("¯\\_(ツ)_/¯ !!!@@@###$$$").Blocked {
