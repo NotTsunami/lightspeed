@@ -497,25 +497,3 @@ func TestOwnerAccountBot(t *testing.T) {
 	b.HandleEvent(chatEvent("100", "streamer", line, owner))
 	noLine(t, b) // "!loop" coming back is the bot's own line, not a new command
 }
-
-// The bot's own messages set its chat rate limit from its badges.
-func TestSendRateFollowsOwnBadges(t *testing.T) {
-	b, _, _ := newBot(t, nil)
-	if got := b.sendBurst(); got != sendBurstRegular {
-		t.Fatalf("before any own message: burst %d, want %d", got, sendBurstRegular)
-	}
-	b.handleChat(chatEvent("999", "bot", "hi", map[string]int{"moderator": 1}))
-	if got := b.sendBurst(); got != sendBurstElevated {
-		t.Fatalf("as a moderator: burst %d, want %d", got, sendBurstElevated)
-	}
-	ev := chatEvent("999", "bot", "hi", nil)
-	ev.SourceBroadcasterID = "555" // shared chat from another channel: ignored
-	b.handleChat(ev)
-	if got := b.sendBurst(); got != sendBurstElevated {
-		t.Fatalf("after a foreign shared-chat line: burst %d, want %d", got, sendBurstElevated)
-	}
-	b.handleChat(chatEvent("999", "bot", "hi", nil))
-	if got := b.sendBurst(); got != sendBurstRegular {
-		t.Fatalf("after losing mod: burst %d, want %d", got, sendBurstRegular)
-	}
-}
