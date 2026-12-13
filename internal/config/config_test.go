@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -576,5 +577,42 @@ func TestCustomResponseHiddenSigil(t *testing.T) {
 	c.Normalize()
 	if err := c.Validate(); err == nil {
 		t.Fatal("custom response with a hidden '/' accepted")
+	}
+}
+
+// TestExampleConfigIsCurrent: the example config loads as written (bar the
+// Client ID it leaves blank), uses no setting this version doesn't read, and
+// spells out the defaults.
+func TestExampleConfigIsCurrent(t *testing.T) {
+	example, err := os.ReadFile(filepath.Join("..", "..", "config.example.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	filled := strings.Replace(string(example), `client_id = ""`, `client_id = "abc123"`, 1)
+	if filled == string(example) {
+		t.Fatal(`the example no longer has client_id = "" to fill in`)
+	}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte(filled), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	core, logs := observer.New(zap.WarnLevel)
+	defer zap.ReplaceGlobals(zap.New(core))()
+	got, err := Load(path)
+	if err != nil {
+		t.Fatalf("the example config does not load: %v", err)
+	}
+	for _, entry := range logs.All() {
+		t.Errorf("the example config uses a setting that isn't read: %v", entry.ContextMap()["settings"])
+	}
+
+	want := baseValid()
+	want.Twitch.Channel, want.Auth.ClientID = "mychannel", "abc123"
+	want.Normalize()
+	// Compared as printed: an empty list in the file and an unset one are the
+	// same setting.
+	if g, w := fmt.Sprintf("%+v", got), fmt.Sprintf("%+v", want); g != w {
+		t.Errorf("the example config differs from the defaults:\n got  %s\n want %s", g, w)
 	}
 }
