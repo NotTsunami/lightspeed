@@ -62,8 +62,10 @@ points_per_interval = 10
 sub_multiplier = 2.0
 follower_multiplier = 1.5
 currency_name = "points"
-# Logins that never earn or receive points. The bot itself and sery_bot,
-# streamelements, nightbot and streamlabs are always excluded.
+# Logins that never earn points and can't be granted them with !addpoints. The
+# bot itself and sery_bot, streamelements, nightbot and streamlabs are always
+# excluded. A viewer can still !give their own points to an excluded account;
+# that is intended.
 blocked_users = []
 earn_while_offline = false
 

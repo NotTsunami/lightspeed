@@ -218,7 +218,7 @@ type LoyaltyConfig struct {
 	SubMultiplier      float64  `toml:"sub_multiplier"`
 	FollowerMultiplier float64  `toml:"follower_multiplier"`
 	CurrencyName       string   `toml:"currency_name"`
-	BlockedUsers       []string `toml:"blocked_users"` // logins that never earn or receive points
+	BlockedUsers       []string `toml:"blocked_users"` // logins that never earn points or get them from !addpoints
 	EarnWhileOffline   bool     `toml:"earn_while_offline"`
 }
 

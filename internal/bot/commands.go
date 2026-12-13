@@ -126,6 +126,11 @@ func formatSeconds(n int) string {
 
 // cmdGive handles `!give <@user> <amount|N%|all>`. The recipient must have
 // chatted before, so a typo can't send points into the void.
+//
+// Giving to an excluded login (loyalty.blocked_users, the common bots) is
+// allowed on purpose. Exclusion keeps an account from earning points and from
+// being granted them by !addpoints; it doesn't stop a viewer from spending
+// their own points on it.
 func (b *Bot) cmdGive(m Message, args []string) {
 	cur := b.cfg.Loyalty.CurrencyName
 	if len(args) < 2 {

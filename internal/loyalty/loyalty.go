@@ -12,7 +12,8 @@ import (
 	"github.com/NotTsunami/lightspeed/internal/store"
 )
 
-// DefaultBlockedBots never earn or receive points.
+// DefaultBlockedBots never earn points or get them from !addpoints. A viewer
+// may still !give to one.
 var DefaultBlockedBots = []string{"sery_bot", "streamelements", "nightbot", "streamlabs"}
 
 // presence is an active viewer between awards.
@@ -41,8 +42,8 @@ func (m *Manager) Earning() bool {
 	return m.cfg.EarnWhileOffline || m.live == nil || m.live()
 }
 
-// New constructs a Manager. exclude adds logins that never earn or receive
-// points, such as the bot's own account. Logins here and in the config are as
+// New constructs a Manager. exclude adds logins that never earn points or are
+// granted them, such as the bot's own account. Logins here and in the config are as
 // Twitch gives them: lowercase, which config.Normalize has seen to.
 func New(st *store.Store, cfg config.LoyaltyConfig, exclude ...string) *Manager {
 	blocked := make(map[string]struct{})
