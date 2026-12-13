@@ -172,13 +172,17 @@ func TestRepeatedCharsPreset(t *testing.T) {
 
 func TestLinkSpamPreset(t *testing.T) {
 	e := presetEngine("link_spam")
-	blocked := []string{"check https://evil.example/x", "visit www.scam.tv now", "go to free-robux.xyz", "x.com", "sub.domain.co", "discord.gg/abc", "Twitch.TV/someone"}
+	blocked := []string{"check https://evil.example/x", "visit www.scam.tv now", "go to free-robux.xyz", "x.com", "sub.domain.co", "discord.gg/abc", "Twitch.TV/someone",
+		// Endings past the old fixed list, and country codes under a second level.
+		"cheap-viewers.ru", "free.skins.shop", "get-followers.top", "WIN.CLICK", "bit.example.cc/x", "promo.co.uk", "gift.de?ref=1"}
 	for _, m := range blocked {
 		if !e.check(m).Blocked {
 			t.Errorf("expected %q to be blocked", m)
 		}
 	}
-	for _, m := range []string{"hello world", "i went to the store", "ggwp", "lol...gg", "wait..me too", "that was close...live and learn", "v2.0.dev build", "...gg"} {
+	for _, m := range []string{"hello world", "i went to the store", "ggwp", "lol...gg", "wait..me too", "that was close...live and learn", "v2.0.dev build", "...gg",
+		// Not a top-level domain, or not a host at all.
+		"open config.toml", "lightspeed.exe crashed", "e.g. this", "i.e. that", "3.14", "U.S.A", "example.notatld", "bye.x"} {
 		if e.check(m).Blocked {
 			t.Errorf("expected %q to be allowed", m)
 		}

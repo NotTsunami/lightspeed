@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"golang.org/x/net/publicsuffix"
 )
 
 // presetBuilders wires each preset into an Engine. Keys must match
@@ -119,13 +121,38 @@ func repeatedChars(raw string) bool {
 	return false
 }
 
-// urlPattern matches http(s)/www URLs and bare hosts with a common TLD. It is
-// deliberately broad, but a host's last label must directly precede the dot
-// and contain a letter, so "lol...gg" and "v2.0.dev" are not links.
-var urlPattern = regexp.MustCompile(`(?i)(https?://|www\.)\S+|\b(?:[a-z0-9-]+\.)*[a-z0-9-]*[a-z][a-z0-9-]*\.(?:com|net|org|io|gg|tv|co|me|ly|xyz|info|live|stream|dev|app|link)\b`)
+// schemeURL matches links written with http(s):// or www.
+var schemeURL = regexp.MustCompile(`(?i)(?:https?://|www\.)\S`)
 
+// bareHost matches what could be a bare host name: a label holding a letter,
+// directly before a dot and a final label of letters (group 1). Whether that
+// final label is a real top-level domain is checked separately. Requiring the
+// letter right before the dot keeps "lol...gg" and "v2.0.dev" from matching.
+var bareHost = regexp.MustCompile(`(?i)\b(?:[a-z0-9-]+\.)*[a-z0-9-]*[a-z][a-z0-9-]*\.([a-z]{2,63})\b`)
+
+// linkSpam blocks messages with a link: one written with a scheme or www, or
+// a bare host whose top-level domain is on the Public Suffix List's ICANN
+// section, so "example.ru" counts as well as "example.com", and "file.txt"
+// does not.
 func linkSpam(raw string) bool {
-	// Every link has a dot or a scheme; most messages have neither, and skip
-	// the regexp.
-	return (strings.Contains(raw, ".") || strings.Contains(raw, "://")) && urlPattern.MatchString(raw)
+	// Every link has a dot; most messages don't, and skip the regexps.
+	if !strings.Contains(raw, ".") && !strings.Contains(raw, "://") {
+		return false
+	}
+	if schemeURL.MatchString(raw) {
+		return true
+	}
+	for _, m := range bareHost.FindAllStringSubmatch(raw, -1) {
+		if isTLD(strings.ToLower(m[1])) {
+			return true
+		}
+	}
+	return false
+}
+
+// isTLD reports whether label is a top-level domain ICANN has delegated. A
+// label the list doesn't know falls to its default rule, which isn't ICANN's.
+func isTLD(label string) bool {
+	_, icann := publicsuffix.PublicSuffix("x." + label)
+	return icann
 }
