@@ -3,6 +3,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -394,9 +395,10 @@ func (c *Config) Normalize() {
 	if c.Commands.Prefix == "" {
 		c.Commands.Prefix = "!"
 	}
-	if c.Auth.TokenPath == "" {
-		c.Auth.TokenPath = "tokens.json"
-	}
+	// A blank path would not be "no file": SQLite would keep the database in a
+	// temporary file and every point would be gone on restart.
+	c.Auth.TokenPath = cmp.Or(strings.TrimSpace(c.Auth.TokenPath), "tokens.json")
+	c.Database.Path = cmp.Or(strings.TrimSpace(c.Database.Path), "lightspeed.db")
 	// Custom command names: lowercase, no prefix, first word only.
 	for i := range c.Commands.Custom {
 		name := strings.ToLower(strings.TrimSpace(chattext.StripControl(c.Commands.Custom[i].Name)))

@@ -467,6 +467,22 @@ func TestCurrencyNameNormalized(t *testing.T) {
 	}
 }
 
+// TestBlankPathsGetDefaults: a blank database or token path is the default
+// file, not a temporary database that loses every point on restart.
+func TestBlankPathsGetDefaults(t *testing.T) {
+	c := baseValid()
+	c.Database.Path, c.Auth.TokenPath = " ", ""
+	c.Normalize()
+	if c.Database.Path != "lightspeed.db" || c.Auth.TokenPath != "tokens.json" {
+		t.Fatalf("blank paths became %q and %q", c.Database.Path, c.Auth.TokenPath)
+	}
+	c.Database.Path, c.Auth.TokenPath = " data/bot.db ", "t.json"
+	c.Normalize()
+	if c.Database.Path != "data/bot.db" || c.Auth.TokenPath != "t.json" {
+		t.Fatalf("set paths became %q and %q", c.Database.Path, c.Auth.TokenPath)
+	}
+}
+
 // TestSharedChatIgnoredByDefault: a config that doesn't mention shared chat
 // stays out of it; one that opts in is respected.
 func TestSharedChatIgnoredByDefault(t *testing.T) {

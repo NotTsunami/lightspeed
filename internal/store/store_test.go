@@ -411,6 +411,13 @@ func TestPathWithURICharacters(t *testing.T) {
 	st.Close()
 }
 
+func TestEmptyPathIsRefused(t *testing.T) {
+	if st, err := Open(" "); err == nil {
+		st.Close()
+		t.Fatal("an empty path opened a temporary database")
+	}
+}
+
 func TestCommandsRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cmd.db")
 	st, err := Open(path)

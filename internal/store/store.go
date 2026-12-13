@@ -148,6 +148,10 @@ func migrate(db *sql.DB) error {
 // Open initializes the database (WAL mode), creates or upgrades the schema, and
 // starts saving changes in the background. Close the Store to stop.
 func Open(path string) (*Store, error) {
+	// SQLite reads an empty name as a temporary database, deleted on close.
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("no database path given")
+	}
 	// The path is part of a URI: escape what would end it or start an escape.
 	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)",
 		strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(path))
