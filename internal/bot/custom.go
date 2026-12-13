@@ -6,6 +6,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/NotTsunami/lightspeed/internal/chattext"
 	"github.com/NotTsunami/lightspeed/internal/config"
 	"github.com/NotTsunami/lightspeed/internal/store"
 )
@@ -197,8 +198,8 @@ func commandName(arg, prefix string) (string, bool) {
 // commandResponse cleans a response typed in chat. A response the bot
 // shouldn't say on anyone's command comes back as a problem, worded for chat.
 func commandResponse(text, prefix string) (response, problem string) {
-	text = strings.TrimSpace(config.StripControl(text))
-	start := config.TrimInvisibleLeft(text)
+	text = strings.TrimSpace(chattext.StripControl(text))
+	start := chattext.TrimInvisibleLeft(text)
 	switch {
 	case start == "":
 		return "", "a command needs a response."
@@ -206,7 +207,7 @@ func commandResponse(text, prefix string) (response, problem string) {
 		return "", fmt.Sprintf("that response is too long; keep it under %d characters.", maxResponseRunes)
 	// '/' and '.' are Twitch's own commands. The prefix would have the bot, a
 	// moderator, run a bot command for whoever typed this one.
-	case config.StartsWithCommandSigil(start) || strings.HasPrefix(start, prefix):
+	case chattext.StartsWithCommandSigil(start) || strings.HasPrefix(start, prefix):
 		return "", fmt.Sprintf("a response can't start with '/', '.' or %s.", prefix)
 	}
 	return text, ""

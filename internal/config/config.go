@@ -14,6 +14,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"go.uber.org/zap"
 
+	"github.com/NotTsunami/lightspeed/internal/chattext"
 	"github.com/NotTsunami/lightspeed/internal/fsutil"
 )
 
@@ -396,13 +397,13 @@ func (c *Config) Normalize() {
 	}
 	// Custom command names: lowercase, no prefix, first word only.
 	for i := range c.Commands.Custom {
-		name := strings.ToLower(strings.TrimSpace(StripControl(c.Commands.Custom[i].Name)))
+		name := strings.ToLower(strings.TrimSpace(chattext.StripControl(c.Commands.Custom[i].Name)))
 		name = strings.TrimPrefix(name, c.Commands.Prefix)
 		if fields := strings.Fields(name); len(fields) > 0 {
 			name = fields[0]
 		}
 		c.Commands.Custom[i].Name = name
-		c.Commands.Custom[i].Response = strings.TrimSpace(StripControl(c.Commands.Custom[i].Response))
+		c.Commands.Custom[i].Response = strings.TrimSpace(chattext.StripControl(c.Commands.Custom[i].Response))
 	}
 	c.Loyalty.CurrencyName = messageOrDefault(c.Loyalty.CurrencyName, "points")
 	c.Gamble.WinMessage = messageOrDefault(c.Gamble.WinMessage, DefaultGambleWinMessage)
@@ -410,16 +411,16 @@ func (c *Config) Normalize() {
 	c.Duel.WinMessage = messageOrDefault(c.Duel.WinMessage, DefaultDuelWinMessage)
 
 	// Event messages stay blank when blank: that silences the event.
-	c.Events.SubMessage = strings.TrimSpace(StripControl(c.Events.SubMessage))
-	c.Events.ResubMessage = strings.TrimSpace(StripControl(c.Events.ResubMessage))
-	c.Events.GiftSubMessage = strings.TrimSpace(StripControl(c.Events.GiftSubMessage))
-	c.Events.FollowMessage = strings.TrimSpace(StripControl(c.Events.FollowMessage))
-	c.Events.RaidMessage = strings.TrimSpace(StripControl(c.Events.RaidMessage))
+	c.Events.SubMessage = strings.TrimSpace(chattext.StripControl(c.Events.SubMessage))
+	c.Events.ResubMessage = strings.TrimSpace(chattext.StripControl(c.Events.ResubMessage))
+	c.Events.GiftSubMessage = strings.TrimSpace(chattext.StripControl(c.Events.GiftSubMessage))
+	c.Events.FollowMessage = strings.TrimSpace(chattext.StripControl(c.Events.FollowMessage))
+	c.Events.RaidMessage = strings.TrimSpace(chattext.StripControl(c.Events.RaidMessage))
 
 	// Timers post on their own, so they are cleaned like the other chat text.
 	for i := range c.Timers {
-		c.Timers[i].Name = strings.TrimSpace(StripControl(c.Timers[i].Name))
-		c.Timers[i].Message = strings.TrimSpace(StripControl(c.Timers[i].Message))
+		c.Timers[i].Name = strings.TrimSpace(chattext.StripControl(c.Timers[i].Name))
+		c.Timers[i].Message = strings.TrimSpace(chattext.StripControl(c.Timers[i].Message))
 	}
 
 	c.Shoutout.Message = messageOrDefault(c.Shoutout.Message, DefaultShoutoutMessage)
@@ -457,7 +458,7 @@ func (c *Config) Normalize() {
 	// A fresh slice, so DefaultEightBallResponses is never modified.
 	cleanedFun := make([]string, 0, len(c.Fun.EightBallResponses))
 	for _, r := range c.Fun.EightBallResponses {
-		if r = strings.TrimSpace(StripControl(r)); r != "" {
+		if r = strings.TrimSpace(chattext.StripControl(r)); r != "" {
 			cleanedFun = append(cleanedFun, r)
 		}
 	}
@@ -478,48 +479,11 @@ func (c *Config) Normalize() {
 
 // messageOrDefault cleans a chat message, returning def when it is blank.
 func messageOrDefault(s, def string) string {
-	s = strings.TrimSpace(StripControl(s))
+	s = strings.TrimSpace(chattext.StripControl(s))
 	if s == "" {
 		return def
 	}
 	return s
-}
-
-// StripControl turns line breaks (including Unicode's NEL and line and
-// paragraph separators) and tabs into spaces, and drops other control
-// characters and bidi overrides, which could reorder how a line reads.
-func StripControl(s string) string {
-	return strings.Map(func(r rune) rune {
-		switch {
-		case r == '\n' || r == '\r' || r == '\t' || r == '\u0085' || r == ' ' || r == ' ':
-			return ' '
-		case unicode.IsControl(r), isBidiControl(r):
-			return -1
-		default:
-			return r
-		}
-	}, s)
-}
-
-// isBidiControl reports whether r is a bidi embedding, override or isolate.
-// The plain direction marks (U+200E, U+200F) are left alone.
-func isBidiControl(r rune) bool {
-	return r >= '‪' && r <= '‮' || r >= '⁦' && r <= '⁩'
-}
-
-// TrimInvisibleLeft drops leading whitespace and invisible format characters
-// (zero-width spaces, BOMs), which can hide what a line starts with.
-func TrimInvisibleLeft(s string) string {
-	return strings.TrimLeftFunc(s, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.Is(unicode.Cf, r)
-	})
-}
-
-// StartsWithCommandSigil reports whether Twitch would run s as a chat command
-// ("/ban", ".timeout").
-func StartsWithCommandSigil(s string) bool {
-	s = TrimInvisibleLeft(s)
-	return strings.HasPrefix(s, "/") || strings.HasPrefix(s, ".")
 }
 
 // Validate checks the config for consistency. Run Normalize first.
@@ -585,7 +549,7 @@ func (c *Config) Validate() error {
 		if cc.CooldownSeconds < 0 {
 			return fmt.Errorf("custom command %q needs cooldown_seconds >= 0", cc.Name)
 		}
-		if StartsWithCommandSigil(cc.Response) {
+		if chattext.StartsWithCommandSigil(cc.Response) {
 			return fmt.Errorf("custom command %q response may not start with '/' or '.'. Twitch would run it as a chat command", cc.Name)
 		}
 		// Dispatch always picks the built-in, so the custom one would never run.
@@ -607,7 +571,7 @@ func (c *Config) Validate() error {
 		if t.Message == "" {
 			return fmt.Errorf("timer %q has an empty message", t.Name)
 		}
-		if StartsWithCommandSigil(t.Message) {
+		if chattext.StartsWithCommandSigil(t.Message) {
 			return fmt.Errorf("timer %q message may not start with '/' or '.'. Twitch would run it as a chat command", t.Name)
 		}
 	}
@@ -666,11 +630,11 @@ func validatePrefix(p string) error {
 		return fmt.Errorf("commands.prefix must be 1 to %d characters", maxPrefixRunes)
 	}
 	for _, r := range p {
-		if unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || isBidiControl(r) {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || chattext.IsBidiControl(r) {
 			return fmt.Errorf("commands.prefix may not contain spaces or invisible characters")
 		}
 	}
-	if StartsWithCommandSigil(p) {
+	if chattext.StartsWithCommandSigil(p) {
 		return fmt.Errorf("commands.prefix may not start with '/' or '.'. Twitch's chat treats those as its own commands")
 	}
 	return nil

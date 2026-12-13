@@ -15,6 +15,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/NotTsunami/lightspeed/internal/chattext"
 	"github.com/NotTsunami/lightspeed/internal/config"
 	"github.com/NotTsunami/lightspeed/internal/filters"
 	"github.com/NotTsunami/lightspeed/internal/helix"
@@ -424,8 +425,8 @@ const maxChatRunes = 500
 func (b *Bot) say(text string) {
 	// Each part is checked on its own: a split can leave a '/' or '.' at the
 	// start of a later part. The limit leaves room for the space that adds.
-	for _, part := range splitMessage(config.StripControl(text), maxChatRunes-1) {
-		part = sanitizeOutbound(part)
+	for _, part := range splitMessage(chattext.StripControl(text), maxChatRunes-1) {
+		part = chattext.Defuse(part)
 		select {
 		case b.outbound <- part:
 		default:
@@ -458,18 +459,6 @@ func splitMessage(text string, limit int) []string {
 		out = append(out, last)
 	}
 	return out
-}
-
-// sanitizeOutbound is the last check on every line the bot sends: it strips
-// control characters and prefixes a space to a leading '/' or '.' (even one
-// behind whitespace or zero-width characters), so text can't run as a chat
-// command.
-func sanitizeOutbound(text string) string {
-	text = config.StripControl(text)
-	if config.StartsWithCommandSigil(text) {
-		text = " " + config.TrimInvisibleLeft(text)
-	}
-	return text
 }
 
 func (b *Bot) cmdUptime(m Message) {
