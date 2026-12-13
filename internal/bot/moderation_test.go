@@ -2,6 +2,7 @@ package bot
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/NotTsunami/lightspeed/internal/config"
@@ -67,4 +68,67 @@ func TestModerationIsBounded(t *testing.T) {
 	if n := len(tw.deletedIDs()); n != int(b.modJobs.max) {
 		t.Fatalf("%d deletions, want %d", n, b.modJobs.max)
 	}
+}
+
+// TestVIPsBypassFiltersAndCooldowns: a VIP's messages aren't filtered and
+// their commands don't wait on cooldowns, but VIP is not a moderator: the
+// mod-only commands stay closed.
+func TestVIPsBypassFiltersAndCooldowns(t *testing.T) {
+	b, st, tw := newBot(t, func(c *config.Config) {
+		filtersWith("timeout")(c)
+		c.Filters.Presets = []string{"link_spam", "caps_spam"}
+		c.Gamble = config.GambleConfig{WinChance: 1, PayoutMultiplier: 2, CooldownSeconds: 3600, MinWager: 1, WinMessage: "won", LoseMessage: "lost"}
+		c.Duel = config.DuelConfig{CooldownSeconds: 3600, MinWager: 1, AcceptSeconds: 60}
+		c.Commands.Custom = []config.CustomCommand{{Name: "discord", Response: "join us", CooldownSeconds: 3600}}
+	})
+	vip := map[string]int{"vip": 1}
+	st.AddPoints("7", "vipviewer", 1000)
+	st.AddPoints("8", "regular", 1000)
+
+	for _, text := range []string{"badword", "LOOK AT THIS AMAZING THING", "my clip: example.com/clip"} {
+		b.HandleEvent(chatEvent("7", "vipviewer", text, vip))
+	}
+	b.jobs.Wait()
+	if calls := tw.timeoutCalls(); len(calls) != 0 {
+		t.Fatalf("a VIP was moderated: %+v", calls)
+	}
+
+	// Back-to-back commands, inside both the per-user spacing and the game
+	// cooldowns.
+	for range 2 {
+		b.HandleEvent(chatEvent("7", "vipviewer", "!gamble 10", vip))
+		if got := nextLine(t, b); got != "@vipviewer won" {
+			t.Fatalf("a VIP's gamble answered %q", got)
+		}
+	}
+	for range 2 {
+		b.HandleEvent(chatEvent("7", "vipviewer", "!duel @regular 10", vip))
+		if got := nextLine(t, b); !strings.Contains(got, "challenges you") {
+			t.Fatalf("a VIP's duel answered %q", got)
+		}
+	}
+
+	// A regular chatter starts the custom command's cooldown; the VIP isn't
+	// held by it, and a second regular chatter still is.
+	b.HandleEvent(chatEvent("8", "regular", "!discord", nil))
+	if got := nextLine(t, b); got != "join us" {
+		t.Fatalf("custom command = %q", got)
+	}
+	b.HandleEvent(chatEvent("7", "vipviewer", "!discord", vip))
+	if got := nextLine(t, b); got != "join us" {
+		t.Fatalf("a VIP inside the cooldown got %q", got)
+	}
+	b.HandleEvent(chatEvent("9", "third", "!discord", nil))
+	noLine(t, b)
+
+	// Not a moderator.
+	b.HandleEvent(chatEvent("7", "vipviewer", "!addpoints @regular 500", vip))
+	noLine(t, b)
+	if p := st.Get("8", "").Points; p != 1000 {
+		t.Fatalf("a VIP ran a mod-only command: balance %d", p)
+	}
+
+	// A regular chatter is still held to all of it.
+	b.HandleEvent(chatEvent("8", "regular", "badword", nil))
+	eventually(t, "the regular chatter's timeout", func() bool { return len(tw.timeoutCalls()) == 1 })
 }

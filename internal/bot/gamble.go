@@ -16,7 +16,7 @@ func (b *Bot) cmdGamble(m Message, args []string) {
 		return
 	}
 
-	if wait := b.gambleCD.remaining(m.User.ID, seconds(b.cfg.Gamble.CooldownSeconds), time.Now()); wait > 0 {
+	if wait := b.gambleCD.remaining(m.User.ID, seconds(b.cfg.Gamble.CooldownSeconds), time.Now()); wait > 0 && !isExempt(m.User.Badges) {
 		b.reply(m, fmt.Sprintf("slow down. Try again in %ds.", waitSeconds(wait)))
 		return
 	}

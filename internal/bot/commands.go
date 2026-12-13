@@ -260,7 +260,8 @@ func (b *Bot) cmdCustom(m Message, cmd string) {
 	if cc.ModOnly && !isPrivileged(m.User.Badges) {
 		return
 	}
-	if !b.customCD.try(cmd, seconds(cc.CooldownSeconds), time.Now()) {
+	// An exempt chatter's use neither waits for the cooldown nor restarts it.
+	if !isExempt(m.User.Badges) && !b.customCD.try(cmd, seconds(cc.CooldownSeconds), time.Now()) {
 		return
 	}
 	b.say(b.expand(cc, m))

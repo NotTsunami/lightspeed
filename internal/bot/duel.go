@@ -37,7 +37,7 @@ func (b *Bot) cmdDuel(m Message, args []string) {
 		return
 	}
 
-	if wait := b.duelCD.remaining(m.User.ID, seconds(b.cfg.Duel.CooldownSeconds), time.Now()); wait > 0 {
+	if wait := b.duelCD.remaining(m.User.ID, seconds(b.cfg.Duel.CooldownSeconds), time.Now()); wait > 0 && !isExempt(m.User.Badges) {
 		b.reply(m, fmt.Sprintf("slow down. Try again in %ds.", waitSeconds(wait)))
 		return
 	}

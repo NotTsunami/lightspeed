@@ -246,7 +246,8 @@ func (b *Bot) onMessage(m Message) {
 		return
 	}
 
-	if !isPrivileged(m.User.Badges) {
+	exempt := isExempt(m.User.Badges)
+	if !exempt {
 		if res := b.filters.Check(filters.Message{Text: m.Message, Prose: m.Prose}); res.Blocked {
 			b.applyModeration(m, res)
 			return
@@ -265,7 +266,7 @@ func (b *Bot) onMessage(m Message) {
 	args := fields[1:]
 
 	// Over-rate commands are dropped silently, adding no chat.
-	if !isPrivileged(m.User.Badges) && !b.lastCmd.try(m.User.ID, minCommandInterval, time.Now()) {
+	if !exempt && !b.lastCmd.try(m.User.ID, minCommandInterval, time.Now()) {
 		return
 	}
 	b.dispatch(m, cmd, args)
@@ -610,8 +611,15 @@ func hasAnyBadge(badges map[string]int, names ...string) bool {
 	return false
 }
 
-// isPrivileged reports whether the chatter moderates the channel. A lead
-// moderator's badge replaces the moderator badge rather than joining it.
+// isPrivileged reports whether the chatter moderates the channel, and so may
+// use the mod-only commands. A lead moderator's badge replaces the moderator
+// badge rather than joining it.
 func isPrivileged(badges map[string]int) bool {
 	return hasAnyBadge(badges, "broadcaster", "moderator", "lead_moderator")
+}
+
+// isExempt reports whether the chat filters and the command cooldowns pass
+// the chatter by: those who moderate the channel, and its VIPs.
+func isExempt(badges map[string]int) bool {
+	return isPrivileged(badges) || hasAnyBadge(badges, "vip")
 }
