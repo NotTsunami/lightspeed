@@ -8,16 +8,14 @@ import (
 )
 
 func TestLimiterBoundsWork(t *testing.T) {
-	l := newLimiter("test", 2, 5)
+	var jobs sync.WaitGroup
+	l := newLimiter("test", 2, 5, &jobs)
 	release := make(chan struct{})
 	var running, peak atomic.Int32
-	var wg sync.WaitGroup
 
 	accepted := 0
 	for range 20 {
-		wg.Add(1)
-		ok := l.Go("job", func() {
-			defer wg.Done()
+		if l.Go("job", func() {
 			n := running.Add(1)
 			for {
 				p := peak.Load()
@@ -27,27 +25,23 @@ func TestLimiterBoundsWork(t *testing.T) {
 			}
 			<-release
 			running.Add(-1)
-		})
-		if ok {
+		}) {
 			accepted++
-		} else {
-			wg.Done()
 		}
 	}
 	if accepted != 5 {
 		t.Fatalf("accepted %d jobs, want 5 (the admission cap)", accepted)
 	}
 	close(release)
-	wg.Wait()
+	jobs.Wait()
 	if p := peak.Load(); p > 2 {
 		t.Fatalf("%d jobs ran at once, want at most 2", p)
 	}
 	// Capacity frees up once the work finishes.
-	done := make(chan struct{})
-	if !l.Go("after", func() { close(done) }) {
+	if !l.Go("after", func() {}) {
 		t.Fatal("limiter still saturated after jobs finished")
 	}
-	<-done
+	jobs.Wait()
 }
 
 func TestLeaderboardSpamPostsOnce(t *testing.T) {

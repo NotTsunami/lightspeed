@@ -46,6 +46,10 @@ type Account struct {
 
 // Bot is the running chatbot.
 type Bot struct {
+	// ctx ends when the bot is shutting down; all its background work stops
+	// with it.
+	ctx context.Context
+
 	cfg     *config.Config
 	tw      Twitch
 	store   *store.Store
@@ -86,19 +90,22 @@ type Bot struct {
 	followWindow time.Time
 	followAlerts int
 
-	// Bounded background work, so chat spam can't pile it up.
+	// Bounded background work, so chat spam can't pile it up. jobs counts what
+	// is still running, for Run to wait on.
 	dbJobs  *limiter
 	apiJobs *limiter
+	jobs    sync.WaitGroup
 
 	lbMu   sync.Mutex
 	lbLine string
 	lbAt   time.Time
 }
 
-// New constructs a Bot for broadcasterID's channel, chatting as bot. Call Run,
-// and feed events to HandleEvent.
-func New(cfg *config.Config, st *store.Store, tw Twitch, broadcasterID string, bot Account) *Bot {
+// New constructs a Bot for broadcasterID's channel, chatting as bot. Cancelling
+// ctx shuts it down. Call Run with a source of events for HandleEvent.
+func New(ctx context.Context, cfg *config.Config, st *store.Store, tw Twitch, broadcasterID string, bot Account) *Bot {
 	b := &Bot{
+		ctx:           ctx,
 		cfg:           cfg,
 		tw:            tw,
 		store:         st,
@@ -115,9 +122,9 @@ func New(cfg *config.Config, st *store.Store, tw Twitch, broadcasterID string, b
 		warnCD:        newCooldowns(),
 		duels:         make(map[string]*pendingDuel),
 		followChecked: make(map[string]followCheck),
-		dbJobs:        newLimiter("database", 4, 64),
-		apiJobs:       newLimiter("helix", 8, 128),
 	}
+	b.dbJobs = newLimiter("database", 4, 64, &b.jobs)
+	b.apiJobs = newLimiter("helix", 8, 128, &b.jobs)
 	if bot.ID == broadcasterID {
 		b.ownSent = newCooldowns()
 		b.elevated.Store(true)
@@ -134,20 +141,49 @@ func customByName(cmds []config.CustomCommand) map[string]config.CustomCommand {
 	return m
 }
 
-// Run reads the stream's state, starts the periodic work (point awards, the
-// chatter poll, timers) and sends queued chat until ctx is cancelled.
-func (b *Bot) Run(ctx context.Context) {
-	b.syncStreamState(ctx)
-	go b.watchStreamState(ctx)
-	go b.loyalty.Run(ctx)
+// Run reads the stream's state, then runs the event source, the periodic work
+// (point awards, the chatter poll, timers) and the chat sender until the bot's
+// context is cancelled. events is called with that context and should deliver
+// to HandleEvent until it ends.
+//
+// Run returns only once all of it has stopped, in an order that leaves nothing
+// writing to the store afterwards: first whatever starts work, then the work
+// already started.
+func (b *Bot) Run(events func(context.Context) error) {
+	b.syncStreamState()
+
+	var loops sync.WaitGroup
+	loops.Go(func() {
+		if err := events(b.ctx); err != nil && b.ctx.Err() == nil {
+			log().Errorw("event source stopped", "err", err)
+		}
+	})
+	loops.Go(b.watchStreamState)
+	loops.Go(func() { b.loyalty.Run(b.ctx) })
 	if b.cfg.Loyalty.Enabled {
-		go b.pollChatters(ctx)
+		loops.Go(b.pollChatters)
 	}
 	for _, t := range b.cfg.Timers {
-		go b.runTimer(ctx, t)
+		loops.Go(func() { b.runTimer(t) })
 	}
-	go b.runJanitor(ctx)
-	b.runSender(ctx)
+	loops.Go(b.runJanitor)
+	b.runSender()
+
+	loops.Wait()
+	b.jobs.Wait()
+}
+
+// apiTimeout bounds one background job's Helix calls.
+const apiTimeout = 15 * time.Second
+
+// api runs fn off the chat pipeline, with a deadline and within the Helix
+// queue's bounds.
+func (b *Bot) api(what string, fn func(ctx context.Context)) {
+	b.apiJobs.Go(what, func() {
+		ctx, cancel := context.WithTimeout(b.ctx, apiTimeout)
+		defer cancel()
+		fn(ctx)
+	})
 }
 
 // Twitch allows 100 messages per 30 seconds from an account that is the
@@ -184,7 +220,7 @@ func (b *Bot) noteOwnBadges(badges map[string]int) {
 
 // runSender paces outbound chat through a token bucket. It is the only sender,
 // so the bucket needs no lock.
-func (b *Bot) runSender(ctx context.Context) {
+func (b *Bot) runSender() {
 	burst := b.sendBurst()
 	perToken := sendWindow / time.Duration(burst)
 	tokens := float64(burst)
@@ -206,7 +242,7 @@ func (b *Bot) runSender(ctx context.Context) {
 
 	for {
 		select {
-		case <-ctx.Done():
+		case <-b.ctx.Done():
 			return
 		case msg := <-b.outbound:
 			refill()
@@ -214,7 +250,7 @@ func (b *Bot) runSender(ctx context.Context) {
 				wait := time.Duration((1 - tokens) * float64(perToken))
 				timer := time.NewTimer(wait)
 				select {
-				case <-ctx.Done():
+				case <-b.ctx.Done():
 					timer.Stop()
 					return
 				case <-timer.C:
@@ -222,19 +258,19 @@ func (b *Bot) runSender(ctx context.Context) {
 				refill()
 			}
 			tokens--
-			b.send(ctx, msg)
+			b.send(msg)
 		}
 	}
 }
 
-func (b *Bot) send(ctx context.Context, text string) {
+func (b *Bot) send(text string) {
 	if b.ownSent != nil {
 		// Before sending: the event can arrive ahead of the API's reply.
 		b.ownSent.mark(ownKey(text), time.Now())
 	}
-	sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(b.ctx, 10*time.Second)
 	defer cancel()
-	if err := b.tw.SendChatMessage(sendCtx, text); err != nil && ctx.Err() == nil {
+	if err := b.tw.SendChatMessage(ctx, text); err != nil && b.ctx.Err() == nil {
 		log().Warnw("could not send chat message", "err", err, "text", truncate(text, 80))
 	}
 }
@@ -330,24 +366,26 @@ func (b *Bot) applyModeration(m Message, res filters.Result) {
 		}
 	// Helix calls run async: messages are handled one at a time.
 	case filters.ActionTimeout:
-		go b.moderate("timeout", m.User.Name, func(ctx context.Context) error {
+		b.moderate("timeout", m.User.Name, func(ctx context.Context) error {
 			return b.tw.Timeout(ctx, m.User.ID, res.TimeoutSeconds, res.Reason)
 		})
 	case filters.ActionDelete:
-		go b.moderate("delete", m.User.Name, func(ctx context.Context) error {
+		b.moderate("delete", m.User.Name, func(ctx context.Context) error {
 			return b.tw.DeleteMessage(ctx, m.ID)
 		})
 	}
 }
 
-// moderate runs a moderation call and logs a failure, usually a 403 because
-// the bot isn't a moderator.
+// moderate runs a moderation call in the background and logs a failure,
+// usually a 403 because the bot isn't a moderator.
 func (b *Bot) moderate(action, user string, call func(context.Context) error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := call(ctx); err != nil {
-		log().Warnw("moderation action failed (is the bot a moderator in the channel?)", "action", action, "user", user, "err", err)
-	}
+	b.jobs.Go(func() {
+		ctx, cancel := context.WithTimeout(b.ctx, apiTimeout)
+		defer cancel()
+		if err := call(ctx); err != nil && b.ctx.Err() == nil {
+			log().Warnw("moderation action failed (is the bot a moderator in the channel?)", "action", action, "user", user, "err", err)
+		}
+	})
 }
 
 func (b *Bot) cmdPoints(m Message) {
@@ -493,9 +531,7 @@ func sanitizeOutbound(text string) string {
 }
 
 func (b *Bot) cmdUptime(m Message) {
-	b.apiJobs.Go("uptime", func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+	b.api("uptime", func(ctx context.Context) {
 		started, live, err := b.tw.StreamStartedAt(ctx)
 		if err != nil {
 			log().Debugw("uptime lookup failed", "err", err)
@@ -517,9 +553,7 @@ func (b *Bot) cmdFollowage(m Message, args []string) {
 		b.reply(m, notAUsername)
 		return
 	}
-	b.apiJobs.Go("followage", func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+	b.api("followage", func(ctx context.Context) {
 		userID := m.User.ID
 		if target != "" {
 			u, err := b.tw.GetUserByLogin(ctx, target)
@@ -589,12 +623,12 @@ func plural(n int64, unit string) string {
 
 // runJanitor bounds the per-user maps, which would otherwise grow by one entry
 // per chatter for the life of the process.
-func (b *Bot) runJanitor(ctx context.Context) {
+func (b *Bot) runJanitor() {
 	t := time.NewTicker(5 * time.Minute)
 	defer t.Stop()
 	for {
 		select {
-		case <-ctx.Done():
+		case <-b.ctx.Done():
 			return
 		case <-t.C:
 			b.sweep(time.Now())

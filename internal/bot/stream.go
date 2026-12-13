@@ -7,8 +7,8 @@ import (
 
 // syncStreamState reads the live and shared-chat state from Helix. If the live
 // check fails, the stream is assumed live so viewers keep earning.
-func (b *Bot) syncStreamState(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+func (b *Bot) syncStreamState() {
+	ctx, cancel := context.WithTimeout(b.ctx, apiTimeout)
 	defer cancel()
 	_, live, err := b.tw.StreamStartedAt(ctx)
 	if err != nil {
@@ -33,16 +33,16 @@ const streamCheckInterval = 3 * time.Minute
 
 // watchStreamState re-checks the live state, catching stream.online/offline
 // events missed while EventSub was down.
-func (b *Bot) watchStreamState(ctx context.Context) {
+func (b *Bot) watchStreamState() {
 	t := time.NewTicker(streamCheckInterval)
 	defer t.Stop()
 	for {
 		select {
-		case <-ctx.Done():
+		case <-b.ctx.Done():
 			return
 		case <-t.C:
-			checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			_, live, err := b.tw.StreamStartedAt(checkCtx)
+			ctx, cancel := context.WithTimeout(b.ctx, apiTimeout)
+			_, live, err := b.tw.StreamStartedAt(ctx)
 			cancel()
 			if err == nil {
 				b.SetLive(live)
@@ -53,32 +53,32 @@ func (b *Bot) watchStreamState(ctx context.Context) {
 
 // pollChatters marks everyone in chat active, so lurkers earn too. It polls at
 // the loyalty interval, at most a minute apart, starting immediately.
-func (b *Bot) pollChatters(ctx context.Context) {
+func (b *Bot) pollChatters() {
 	failing := false
-	b.markChatters(ctx, &failing)
+	b.markChatters(&failing)
 	t := time.NewTicker(min(seconds(b.cfg.Loyalty.IntervalSeconds), time.Minute))
 	defer t.Stop()
 	for {
 		select {
-		case <-ctx.Done():
+		case <-b.ctx.Done():
 			return
 		case <-t.C:
-			b.markChatters(ctx, &failing)
+			b.markChatters(&failing)
 		}
 	}
 }
 
 // markChatters does one chatter poll. failing carries whether the last poll
 // failed, so an outage is logged once rather than every poll.
-func (b *Bot) markChatters(ctx context.Context, failing *bool) {
+func (b *Bot) markChatters(failing *bool) {
 	if !b.loyalty.Earning() {
 		return // nobody earns while offline
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(b.ctx, apiTimeout)
 	defer cancel()
 	chatters, err := b.tw.Chatters(ctx)
 	if err != nil {
-		if ctx.Err() == nil && !*failing {
+		if b.ctx.Err() == nil && !*failing {
 			log().Warnw("could not list chatters; lurkers won't earn points until this recovers (the bot must be a moderator)", "err", err)
 			*failing = true
 		}

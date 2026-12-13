@@ -95,15 +95,12 @@ func (b *Bot) cmdShoutout(m Message, args []string) {
 		b.reply(m, notAUsername)
 		return
 	}
-	b.apiJobs.Go("shoutout", func() { b.shoutout(login, func(text string) { b.reply(m, text) }) })
+	b.api("shoutout", func(ctx context.Context) { b.shoutout(ctx, login, func(text string) { b.reply(m, text) }) })
 }
 
 // shoutout posts the shoutout line and, when enabled and live, fires Twitch's
 // card. onFail, if set, reports a failed lookup.
-func (b *Bot) shoutout(login string, onFail func(string)) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-
+func (b *Bot) shoutout(ctx context.Context, login string, onFail func(string)) {
 	u, err := b.tw.GetUserByLogin(ctx, login)
 	if err != nil {
 		log().Warnw("shoutout lookup failed", "login", login, "err", err)
@@ -149,7 +146,7 @@ func (b *Bot) raidShoutout(ev eventsub.Event) {
 	if ev.Viewers < sc.MinRaidViewers {
 		return
 	}
-	b.apiJobs.Go("raid shoutout", func() { b.shoutout(ev.FromBroadcasterLogin, nil) })
+	b.api("raid shoutout", func(ctx context.Context) { b.shoutout(ctx, ev.FromBroadcasterLogin, nil) })
 }
 
 // cmdStats handles `!stats [@user]`.

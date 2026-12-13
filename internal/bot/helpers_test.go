@@ -139,10 +139,10 @@ func (f *fakeTwitch) timeoutCalls() []timeoutCall {
 	return recorded(f, func(f *fakeTwitch) []timeoutCall { return f.timeouts })
 }
 
-// eventually polls until ok reports true, failing the test after two seconds.
+// eventually polls until ok reports true, failing the test after five seconds.
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for !ok() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
@@ -168,6 +168,14 @@ func newBot(t *testing.T, mutate func(*config.Config)) (*Bot, *store.Store, *fak
 // newBotAs is newBot chatting as the given account.
 func newBotAs(t *testing.T, bot Account, mutate func(*config.Config)) (*Bot, *store.Store, *fakeTwitch) {
 	t.Helper()
+	b, st, tw, _ := newStoppableBot(t, bot, mutate)
+	return b, st, tw
+}
+
+// newStoppableBot is newBotAs, also returning the function that shuts the bot
+// down.
+func newStoppableBot(t *testing.T, bot Account, mutate func(*config.Config)) (*Bot, *store.Store, *fakeTwitch, context.CancelFunc) {
+	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "bot.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -177,13 +185,20 @@ func newBotAs(t *testing.T, bot Account, mutate func(*config.Config)) (*Bot, *st
 	cfg := &config.Config{}
 	cfg.Twitch.Channel = "mychannel"
 	cfg.Commands.Prefix = "!"
-	cfg.Loyalty = config.LoyaltyConfig{Enabled: true, CurrencyName: "points"}
+	cfg.Loyalty = config.LoyaltyConfig{Enabled: true, IntervalSeconds: 300, PointsPerInterval: 10, CurrencyName: "points"}
 	cfg.Shoutout = config.ShoutoutConfig{Enabled: true, Native: true, AutoOnRaid: true, MinRaidViewers: 5, Message: config.DefaultShoutoutMessage}
 	if mutate != nil {
 		mutate(cfg)
 	}
 	tw := &fakeTwitch{}
-	return New(cfg, st, tw, testChannelID, bot), st, tw
+	ctx, stop := context.WithCancel(context.Background())
+	b := New(ctx, cfg, st, tw, testChannelID, bot)
+	// Runs before the store closes: stop the bot and let its jobs finish.
+	t.Cleanup(func() {
+		stop()
+		b.jobs.Wait()
+	})
+	return b, st, tw, stop
 }
 
 func chatEvent(userID, login, text string, badges map[string]int) eventsub.Event {

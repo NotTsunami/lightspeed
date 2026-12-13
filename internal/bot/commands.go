@@ -194,9 +194,7 @@ func (b *Bot) cmdAddPoints(m Message, args []string) {
 // addPointsAll adjusts everyone in chat. Listing chatters is a Helix call, so
 // it runs in the Helix queue.
 func (b *Bot) addPointsAll(m Message, amount int64, cur string) {
-	b.apiJobs.Go("addpoints all", func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
+	b.api("addpoints all", func(ctx context.Context) {
 		credited, err := b.grantAll(ctx, amount)
 		if err != nil {
 			b.reply(m, "I couldn't read the chatter list.")
@@ -284,12 +282,12 @@ func (b *Bot) expand(cc config.CustomCommand, m Message) string {
 }
 
 // runTimer posts one timer's message on its interval while the stream is live.
-func (b *Bot) runTimer(ctx context.Context, t config.TimerConfig) {
+func (b *Bot) runTimer(t config.TimerConfig) {
 	ticker := time.NewTicker(time.Duration(t.IntervalSeconds) * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-ctx.Done():
+		case <-b.ctx.Done():
 			return
 		case <-ticker.C:
 			if b.Live() {

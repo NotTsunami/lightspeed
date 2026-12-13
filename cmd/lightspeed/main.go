@@ -121,18 +121,14 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	b := bot.New(cfg, st, hx.Channel(broadcasterID, botUser.UserID), broadcasterID,
+	b := bot.New(ctx, cfg, st, hx.Channel(broadcasterID, botUser.UserID), broadcasterID,
 		bot.Account{ID: botUser.UserID, Login: botUser.Login})
-
 	es := eventsub.New("", hx, eventSubSpecs(broadcasterID, botUser.UserID), b.HandleEvent)
-	go func() {
-		if err := es.Run(ctx); err != nil && ctx.Err() == nil {
-			log().Errorw("eventsub stopped", "err", err)
-		}
-	}()
 
 	log().Infow("starting lightspeed", "channel", cfg.Twitch.Channel, "chatting_as", botUser.Login)
-	b.Run(ctx)
+	// Returns once nothing is left that could write to the store, which the
+	// deferred Close then saves for the last time.
+	b.Run(es.Run)
 	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
 		return cause
 	}

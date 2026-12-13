@@ -1,7 +1,6 @@
 package bot
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -488,13 +487,13 @@ func TestOwnerAccountBot(t *testing.T) {
 	}
 
 	// The reply is sent, then comes back from Twitch with its spacing trimmed.
-	b.send(context.Background(), reply)
+	b.send(reply)
 	b.HandleEvent(chatEvent("100", "streamer", "  "+reply+" ", owner))
 	noLine(t, b)
 
 	b.HandleEvent(chatEvent("100", "streamer", "!loop", owner))
 	line := nextLine(t, b)
-	b.send(context.Background(), line)
+	b.send(line)
 	b.HandleEvent(chatEvent("100", "streamer", line, owner))
 	noLine(t, b) // "!loop" coming back is the bot's own line, not a new command
 }

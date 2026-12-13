@@ -86,6 +86,9 @@ type Client struct {
 	// handlerMu serializes the handler during a reconnect handoff, when two
 	// connections deliver at once.
 	handlerMu sync.Mutex
+
+	// draining counts connections still being read after a handoff.
+	draining sync.WaitGroup
 }
 
 // New builds a Client; an empty url means DefaultURL.
@@ -109,8 +112,10 @@ const (
 	maxBackoff = 30 * time.Second
 )
 
-// Run keeps a connection up until ctx is cancelled.
+// Run keeps a connection up until ctx is cancelled. Once it returns, the
+// handler is not called again.
 func (c *Client) Run(ctx context.Context) error {
+	defer c.draining.Wait()
 	url := c.url
 	backoff := minBackoff
 	var prev *websocket.Conn // still draining during a handoff
@@ -259,7 +264,7 @@ func (c *Client) session(ctx context.Context, url string, prev *websocket.Conn) 
 			// Twitch may still deliver on this connection until the new one is
 			// welcomed, so keep reading it.
 			handedOff = true
-			go c.drain(ctx, conn)
+			c.draining.Go(func() { c.drain(ctx, conn) })
 			res.reconnectURL, res.handoff = sp.Session.ReconnectURL, conn
 			return res
 

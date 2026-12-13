@@ -185,9 +185,7 @@ func (b *Bot) resolveFollower(userID, login string) {
 		return
 	}
 
-	b.apiJobs.Go("follower check", func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+	b.api("follower check", func(ctx context.Context) {
 		_, isFollower, err := b.tw.FollowedAt(ctx, userID)
 		if err != nil {
 			// The failure marker stays, so retries wait out the backoff.
