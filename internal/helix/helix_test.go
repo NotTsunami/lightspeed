@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -131,20 +132,30 @@ type request struct {
 // what was asked.
 func recordingHelix(t *testing.T, status int, reply string) (*Channel, func() request) {
 	t.Helper()
-	var got request
+	var (
+		mu  sync.Mutex
+		got request
+	)
 	ch := fakeHelix(t, func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		got = request{
+		asked := request{
 			method: r.Method, path: r.URL.Path, query: map[string]string{},
 			body: string(body), clientID: r.Header.Get("Client-Id"), auth: r.Header.Get("Authorization"),
 		}
 		for k, v := range r.URL.Query() {
-			got.query[k] = v[0]
+			asked.query[k] = v[0]
 		}
+		mu.Lock()
+		got = asked
+		mu.Unlock()
 		w.WriteHeader(status)
 		io.WriteString(w, reply)
 	})
-	return ch, func() request { return got }
+	return ch, func() request {
+		mu.Lock()
+		defer mu.Unlock()
+		return got
+	}
 }
 
 // TestCallsAreMadeAsTheBotInItsChannel: each call goes to the right endpoint,
