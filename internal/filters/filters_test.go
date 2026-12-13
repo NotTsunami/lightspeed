@@ -29,9 +29,9 @@ func TestEngineEvasion(t *testing.T) {
 		"BadWord",
 		"b a d w o r d",
 		"b.a.d.w.o.r.d",
-		"b4dw0rd",    // leetspeak
-		"baaaadword", // repeats
-		"b​adword",   // zero-width space
+		"b4dw0rd",       // leetspeak
+		"baaaadword",    // repeats
+		"b\u200badword", // zero-width space
 	}
 	for _, msg := range blocked {
 		if !e.check(msg).Blocked {

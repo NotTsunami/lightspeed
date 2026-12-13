@@ -14,7 +14,7 @@ import (
 func StripControl(s string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
-		case r == '\n' || r == '\r' || r == '\t' || r == '\u0085' || r == ' ' || r == ' ':
+		case r == '\n' || r == '\r' || r == '\t' || r == '\u0085' || r == '\u2028' || r == '\u2029':
 			return ' '
 		case unicode.IsControl(r), IsBidiControl(r):
 			return -1
@@ -27,7 +27,7 @@ func StripControl(s string) string {
 // IsBidiControl reports whether r is a bidi embedding, override or isolate.
 // The plain direction marks (U+200E, U+200F) are left alone.
 func IsBidiControl(r rune) bool {
-	return r >= '‪' && r <= '‮' || r >= '⁦' && r <= '⁩'
+	return r >= '\u202a' && r <= '\u202e' || r >= '\u2066' && r <= '\u2069'
 }
 
 // TrimInvisibleLeft drops leading whitespace and invisible format characters
