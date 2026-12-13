@@ -58,9 +58,10 @@ type cached struct {
 	touched time.Time
 }
 
-// schemaVersion is the schema this build reads and writes, stored in SQLite's
-// user_version. To change the schema, append a step to migrations.
-const schemaVersion = 1
+// migrations[v] is the SQL that upgrades a database at schema version v to
+// v+1; the version is stored in SQLite's user_version. An empty database is
+// version 0. To change the schema, append a step.
+var migrations = []string{schemaV1}
 
 // schemaV1 is the first released schema.
 const schemaV1 = `
@@ -92,28 +93,23 @@ CREATE TABLE counters (
 const userColumns = `id, login, points, watch_seconds, is_sub, is_follower, last_seen,
     gamble_bets, gamble_wins, gamble_net, gamble_best_win, gamble_worst_loss, gamble_streak`
 
-// migrations[v] upgrades a database at schema version v to v+1.
-var migrations = []func(*sql.Tx) error{migrateToV1}
-
-// migrate brings the database up to schemaVersion, one transaction per step.
+// migrate brings the database up to the newest schema, one transaction per
+// step.
 func migrate(db *sql.DB) error {
 	var v int
 	if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
 		return fmt.Errorf("read schema version: %w", err)
 	}
-	if v > schemaVersion {
-		return fmt.Errorf("the database has schema version %d but this build only knows %d; it was written by a newer lightspeed", v, schemaVersion)
+	if v > len(migrations) {
+		return fmt.Errorf("the database has schema version %d but this build only knows %d; it was written by a newer lightspeed", v, len(migrations))
 	}
-	for ; v < schemaVersion; v++ {
+	for ; v < len(migrations); v++ {
 		tx, err := db.Begin()
 		if err != nil {
 			return err
 		}
-		if err = migrations[v](tx); err == nil {
-			// PRAGMA takes no bound parameters; v is an int.
-			_, err = tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, v+1))
-		}
-		if err != nil {
+		// PRAGMA takes no bound parameters; v is an int.
+		if _, err = tx.Exec(migrations[v] + fmt.Sprintf(`; PRAGMA user_version = %d`, v+1)); err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("upgrade database to schema version %d: %w", v+1, err)
 		}
@@ -125,67 +121,6 @@ func migrate(db *sql.DB) error {
 		}
 	}
 	return nil
-}
-
-// migrateToV1 creates the schema in an empty database. Version 0 is also what
-// pre-release databases carry: there, bets were rows in gamble_log, which are
-// folded into the per-viewer totals.
-func migrateToV1(tx *sql.Tx) error {
-	exists := func(table string) (bool, error) {
-		var n int
-		err := tx.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&n)
-		return n > 0, err
-	}
-	hasUsers, err := exists("users")
-	if err != nil {
-		return err
-	}
-	if !hasUsers {
-		_, err := tx.Exec(schemaV1)
-		return err
-	}
-
-	log().Infow("upgrading a pre-release database")
-	if _, err := tx.Exec(`
-ALTER TABLE users ADD COLUMN gamble_bets       INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE users ADD COLUMN gamble_wins       INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE users ADD COLUMN gamble_net        INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE users ADD COLUMN gamble_best_win   INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE users ADD COLUMN gamble_worst_loss INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE users ADD COLUMN gamble_streak     INTEGER NOT NULL DEFAULT 0;
-CREATE INDEX IF NOT EXISTS idx_users_points ON users(points DESC);
-CREATE INDEX IF NOT EXISTS idx_users_login ON users(login);
-CREATE TABLE IF NOT EXISTS counters (
-    name  TEXT PRIMARY KEY,
-    value INTEGER NOT NULL DEFAULT 0
-);`); err != nil {
-		return err
-	}
-	hasLog, err := exists("gamble_log")
-	if err != nil || !hasLog {
-		return err
-	}
-	// The streak is the run of bets since the last one with the other outcome.
-	_, err = tx.Exec(`
-UPDATE users SET (gamble_bets, gamble_wins, gamble_net, gamble_best_win, gamble_worst_loss) = (
-    SELECT COUNT(*), SUM(won), SUM(delta),
-           MAX(0, COALESCE(MAX(CASE WHEN won = 1 THEN delta END), 0)),
-           COALESCE(MAX(CASE WHEN won = 0 THEN wager END), 0)
-    FROM gamble_log WHERE user_id = users.id)
-WHERE id IN (SELECT user_id FROM gamble_log);
-
-UPDATE users SET gamble_streak = (
-    SELECT COUNT(*) * (CASE (SELECT won FROM gamble_log WHERE user_id = users.id ORDER BY id DESC LIMIT 1)
-                       WHEN 1 THEN 1 ELSE -1 END)
-    FROM gamble_log g
-    WHERE g.user_id = users.id
-      AND g.id > COALESCE((SELECT MAX(x.id) FROM gamble_log x
-                           WHERE x.user_id = users.id
-                             AND x.won != (SELECT won FROM gamble_log WHERE user_id = users.id ORDER BY id DESC LIMIT 1)), 0))
-WHERE id IN (SELECT user_id FROM gamble_log);
-
-DROP TABLE gamble_log;`)
-	return err
 }
 
 // Open initializes the database (WAL mode) and creates or upgrades the schema.
