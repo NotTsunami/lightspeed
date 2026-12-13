@@ -263,7 +263,7 @@ func TestFollowageCommand(t *testing.T) {
 // per window, not one per message; other chatters still get theirs.
 func TestWarnRepliesThrottled(t *testing.T) {
 	b, _, _ := newBot(t, func(c *config.Config) {
-		c.Filters = config.FiltersConfig{Enabled: true, ProfanityAction: "warn", BlockedWords: []string{"badword"}}
+		c.Filters = config.FiltersConfig{Enabled: true, Action: "warn", BlockedWords: []string{"badword"}}
 	})
 	for i := range 5 {
 		ev := chatEvent("7", "spammer", "badword", nil)
@@ -285,7 +285,7 @@ func TestWarnRepliesThrottled(t *testing.T) {
 // their language.
 func TestWarningFitsTheRule(t *testing.T) {
 	b, _, _ := newBot(t, func(c *config.Config) {
-		c.Filters = config.FiltersConfig{Enabled: true, ProfanityAction: "warn", Presets: []string{"link_spam", "caps_spam"}}
+		c.Filters = config.FiltersConfig{Enabled: true, Action: "warn", Presets: []string{"link_spam", "caps_spam"}}
 	})
 	b.HandleEvent(chatEvent("7", "linker", "free stuff at example.com", nil))
 	if got := nextLine(t, b); got != "@linker links aren't allowed here." {
@@ -301,7 +301,7 @@ func TestWarningFitsTheRule(t *testing.T) {
 // moderator badge, and must carry the same rights.
 func TestLeadModeratorIsPrivileged(t *testing.T) {
 	b, st, _ := newBot(t, func(c *config.Config) {
-		c.Filters = config.FiltersConfig{Enabled: true, ProfanityAction: "warn", BlockedWords: []string{"badword"}}
+		c.Filters = config.FiltersConfig{Enabled: true, Action: "warn", BlockedWords: []string{"badword"}}
 	})
 	lead := map[string]int{"lead_moderator": 1}
 	st.AddPoints("1", "target", 10)

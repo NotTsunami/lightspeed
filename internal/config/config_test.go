@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // baseValid returns a minimally valid config the individual tests can mutate.
@@ -237,7 +240,7 @@ func TestCommandEnabled(t *testing.T) {
 func TestTimeoutSecondsValidation(t *testing.T) {
 	t.Run("zero with timeout action is rejected", func(t *testing.T) {
 		c := baseValid()
-		c.Filters.ProfanityAction = "timeout"
+		c.Filters.Action = "timeout"
 		c.Filters.TimeoutSeconds = 0
 		if err := c.Validate(); err == nil {
 			t.Fatal("expected error: timeout action with timeout_seconds = 0")
@@ -245,7 +248,7 @@ func TestTimeoutSecondsValidation(t *testing.T) {
 	})
 	t.Run("over 14-day cap is rejected", func(t *testing.T) {
 		c := baseValid()
-		c.Filters.ProfanityAction = "timeout"
+		c.Filters.Action = "timeout"
 		c.Filters.TimeoutSeconds = 1209601
 		if err := c.Validate(); err == nil {
 			t.Fatal("expected error: timeout_seconds beyond Twitch cap")
@@ -253,7 +256,7 @@ func TestTimeoutSecondsValidation(t *testing.T) {
 	})
 	t.Run("positive within cap is accepted", func(t *testing.T) {
 		c := baseValid()
-		c.Filters.ProfanityAction = "timeout"
+		c.Filters.Action = "timeout"
 		c.Filters.TimeoutSeconds = 600
 		if err := c.Validate(); err != nil {
 			t.Fatalf("valid timeout config rejected: %v", err)
@@ -261,7 +264,7 @@ func TestTimeoutSecondsValidation(t *testing.T) {
 	})
 	t.Run("zero is fine for non-timeout actions", func(t *testing.T) {
 		c := baseValid()
-		c.Filters.ProfanityAction = "delete"
+		c.Filters.Action = "delete"
 		c.Filters.TimeoutSeconds = 0
 		if err := c.Validate(); err != nil {
 			t.Fatalf("delete action should not require timeout_seconds: %v", err)
@@ -343,6 +346,108 @@ func TestLoyaltyIntervalValidation(t *testing.T) {
 }
 
 // TestLoadForEdit: a missing file gives defaults, a broken one is an error.
+// TestUnreadSettingsAreReported: a config with keys the bot doesn't read
+// still loads, and the log names them, so a typo or a renamed setting doesn't
+// fall back to its default unnoticed.
+func TestUnreadSettingsAreReported(t *testing.T) {
+	core, logs := observer.New(zap.WarnLevel)
+	defer zap.ReplaceGlobals(zap.New(core))()
+
+	path := filepath.Join(t.TempDir(), "config.toml")
+	body := `[twitch]
+channel = "chan"
+[auth]
+client_id = "cid"
+[filters]
+profanity_action = "timeout"
+timout_seconds = 30
+[stimulus]
+enabled = true
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("a config with unread settings should still load: %v", err)
+	}
+	if c.Filters.Action != "delete" || c.Filters.TimeoutSeconds != 600 {
+		t.Errorf("unread settings changed the config: %+v", c.Filters)
+	}
+	if logs.Len() != 1 {
+		t.Fatalf("%d warnings logged, want 1", logs.Len())
+	}
+	named, _ := logs.All()[0].ContextMap()["settings"].(string)
+	for _, key := range []string{"filters.profanity_action", "filters.timout_seconds", "stimulus.enabled"} {
+		if !strings.Contains(named, key) {
+			t.Errorf("the warning names %q, missing %s", named, key)
+		}
+	}
+
+	// A config with nothing unread says nothing.
+	if err := os.WriteFile(path, []byte("[twitch]\nchannel = \"chan\"\n[auth]\nclient_id = \"cid\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err != nil || logs.Len() != 1 {
+		t.Errorf("a clean config: err %v, %d warnings in total (want still 1)", err, logs.Len())
+	}
+}
+
+// TestEconomyValidation covers the points settings that would misbehave
+// rather than fail: draining balances, wagers nothing can satisfy.
+func TestEconomyValidation(t *testing.T) {
+	for name, mutate := range map[string]func(*Config){
+		"negative points per interval": func(c *Config) { c.Loyalty.PointsPerInterval = -1 },
+		"zero sub multiplier":          func(c *Config) { c.Loyalty.SubMultiplier = 0 },
+		"negative follower multiplier": func(c *Config) { c.Loyalty.FollowerMultiplier = -2 },
+		"win chance over 1":            func(c *Config) { c.Gamble.WinChance = 1.5 },
+		"negative payout":              func(c *Config) { c.Gamble.PayoutMultiplier = -1 },
+		"negative gamble cooldown":     func(c *Config) { c.Gamble.CooldownSeconds = -1 },
+		"negative gamble min":          func(c *Config) { c.Gamble.MinWager = -1 },
+		"gamble max below min":         func(c *Config) { c.Gamble.MinWager, c.Gamble.MaxWager = 100, 50 },
+		"negative duel cooldown":       func(c *Config) { c.Duel.CooldownSeconds = -1 },
+		"duel max below min":           func(c *Config) { c.Duel.MinWager, c.Duel.MaxWager = 100, 50 },
+		"zero accept window":           func(c *Config) { c.Duel.AcceptSeconds = 0 },
+	} {
+		c := baseValid()
+		mutate(c)
+		if err := c.Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		// None of it is read with loyalty off.
+		c.Loyalty.Enabled = false
+		if err := c.Validate(); err != nil {
+			t.Errorf("%s with loyalty off: %v", name, err)
+		}
+	}
+
+	c := baseValid()
+	c.Gamble.MinWager, c.Gamble.MaxWager = 100, 0 // 0 means no cap
+	if err := c.Validate(); err != nil {
+		t.Errorf("a minimum with no cap was rejected: %v", err)
+	}
+	c.Commands.Custom = []CustomCommand{{Name: "x", Response: "y", CooldownSeconds: -1}}
+	if err := c.Validate(); err == nil {
+		t.Error("a negative custom-command cooldown was accepted")
+	}
+}
+
+// TestCurrencyNameNormalized: the currency name is chat text like any other,
+// and a blank one falls back to "points".
+func TestCurrencyNameNormalized(t *testing.T) {
+	c := baseValid()
+	c.Loyalty.CurrencyName = "  gold\ncoins "
+	c.Normalize()
+	if c.Loyalty.CurrencyName != "gold coins" {
+		t.Errorf("currency = %q, want it cleaned", c.Loyalty.CurrencyName)
+	}
+	c.Loyalty.CurrencyName = " \t "
+	c.Normalize()
+	if c.Loyalty.CurrencyName != "points" {
+		t.Errorf("blank currency = %q, want the default", c.Loyalty.CurrencyName)
+	}
+}
+
 // TestSharedChatIgnoredByDefault: a config that doesn't mention shared chat
 // stays out of it; one that opts in is respected.
 func TestSharedChatIgnoredByDefault(t *testing.T) {

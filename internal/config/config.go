@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/BurntSushi/toml"
+	"go.uber.org/zap"
 
 	"github.com/NotTsunami/lightspeed/internal/fsutil"
 )
@@ -254,10 +255,11 @@ const (
 	DefaultShoutoutMessage = "📣 go show some love to {user} at https://twitch.tv/{login}. They were last streaming {game}!"
 )
 
-// FiltersConfig controls chat moderation. Presets share ProfanityAction.
+// FiltersConfig controls chat moderation. Every rule (blocked words, patterns
+// and presets) answers a match with Action.
 type FiltersConfig struct {
 	Enabled         bool     `toml:"enabled"`
-	ProfanityAction string   `toml:"profanity_action"` // delete|timeout|warn
+	Action          string   `toml:"action"` // delete|timeout|warn
 	TimeoutSeconds  int      `toml:"timeout_seconds"`
 	BlockedWords    []string `toml:"blocked_words"`
 	BlockedPatterns []string `toml:"blocked_patterns"` // regexps on the raw message
@@ -294,8 +296,20 @@ func Load(path string) (*Config, error) {
 	var c Config
 	c.applyDefaults()
 
-	if _, err := toml.DecodeFile(path, &c); err != nil {
+	md, err := toml.DecodeFile(path, &c)
+	if err != nil {
 		return nil, fmt.Errorf("decode config %q: %w", path, err)
+	}
+	// A config from another version still loads, but a setting that isn't read
+	// gets its default instead: say so, or a typo or a renamed key would change
+	// how the bot behaves without a word.
+	if unread := md.Undecoded(); len(unread) > 0 {
+		keys := make([]string, len(unread))
+		for i, k := range unread {
+			keys[i] = k.String()
+		}
+		zap.S().Named("config").Warnw("the config has settings this version doesn't read; their defaults apply (a typo, or a setting renamed or removed since: see CHANGELOG.md)",
+			"path", path, "settings", strings.Join(keys, ", "))
 	}
 
 	c.Normalize()
@@ -340,9 +354,9 @@ func (c *Config) applyDefaults() {
 		EightBallResponses: DefaultEightBallResponses,
 	}
 	c.Filters = FiltersConfig{
-		Enabled:         true,
-		ProfanityAction: "delete",
-		TimeoutSeconds:  600,
+		Enabled:        true,
+		Action:         "delete",
+		TimeoutSeconds: 600,
 	}
 	c.Events = EventsConfig{
 		Enabled:        true,
@@ -384,6 +398,7 @@ func (c *Config) Normalize() {
 		c.Commands.Custom[i].Name = name
 		c.Commands.Custom[i].Response = strings.TrimSpace(StripControl(c.Commands.Custom[i].Response))
 	}
+	c.Loyalty.CurrencyName = messageOrDefault(c.Loyalty.CurrencyName, "points")
 	c.Gamble.WinMessage = messageOrDefault(c.Gamble.WinMessage, DefaultGambleWinMessage)
 	c.Gamble.LoseMessage = messageOrDefault(c.Gamble.LoseMessage, DefaultGambleLoseMessage)
 	c.Duel.WinMessage = messageOrDefault(c.Duel.WinMessage, DefaultDuelWinMessage)
@@ -509,33 +524,27 @@ func (c *Config) Validate() error {
 	if c.Auth.ClientID == "" {
 		return fmt.Errorf("auth.client_id is required; create a Public app at https://dev.twitch.tv/console/apps, then run `lightspeed --auth`")
 	}
-	// A non-positive interval would never award anything.
-	if c.Loyalty.Enabled && c.Loyalty.IntervalSeconds <= 0 {
-		return fmt.Errorf("loyalty.interval_seconds must be > 0 when loyalty.enabled")
+	if c.Loyalty.Enabled {
+		if err := c.validateEconomy(); err != nil {
+			return err
+		}
 	}
 	if c.Shoutout.MinRaidViewers < 0 {
 		return fmt.Errorf("shoutout.min_raid_viewers must be >= 0")
 	}
-	if c.Gamble.WinChance < 0 || c.Gamble.WinChance > 1 {
-		return fmt.Errorf("gamble.win_chance must be between 0 and 1")
-	}
-	// Negative takes points on a win; huge values overflow the payout.
-	if c.Gamble.PayoutMultiplier < 0 || c.Gamble.PayoutMultiplier > 1000 {
-		return fmt.Errorf("gamble.payout_multiplier must be between 0 and 1000")
-	}
 	if err := validatePrefix(c.Commands.Prefix); err != nil {
 		return err
 	}
-	switch c.Filters.ProfanityAction {
+	switch c.Filters.Action {
 	case "delete", "timeout", "warn":
 	default:
-		return fmt.Errorf("filters.profanity_action must be delete|timeout|warn")
+		return fmt.Errorf("filters.action must be delete|timeout|warn")
 	}
 	// Helix treats a duration <= 0 as a permanent ban, and caps timeouts at 14
 	// days.
-	if c.Filters.ProfanityAction == "timeout" {
+	if c.Filters.Action == "timeout" {
 		if c.Filters.TimeoutSeconds <= 0 {
-			return fmt.Errorf("filters.timeout_seconds must be > 0 when profanity_action is \"timeout\" (a non-positive duration is a permanent ban)")
+			return fmt.Errorf("filters.timeout_seconds must be > 0 when action is \"timeout\" (a non-positive duration is a permanent ban)")
 		}
 		if c.Filters.TimeoutSeconds > 1209600 {
 			return fmt.Errorf("filters.timeout_seconds must be <= 1209600 (Twitch's 14-day timeout cap)")
@@ -564,6 +573,9 @@ func (c *Config) Validate() error {
 		if cc.Response == "" {
 			return fmt.Errorf("custom command %q has an empty response", cc.Name)
 		}
+		if cc.CooldownSeconds < 0 {
+			return fmt.Errorf("custom command %q needs cooldown_seconds >= 0", cc.Name)
+		}
 		if StartsWithCommandSigil(cc.Response) {
 			return fmt.Errorf("custom command %q response may not start with '/' or '.'. Twitch would run it as a chat command", cc.Name)
 		}
@@ -589,6 +601,47 @@ func (c *Config) Validate() error {
 		if StartsWithCommandSigil(t.Message) {
 			return fmt.Errorf("timer %q message may not start with '/' or '.'. Twitch would run it as a chat command", t.Name)
 		}
+	}
+	return nil
+}
+
+// validateEconomy checks the points economy: loyalty and the games that wager
+// it. It only matters while loyalty is enabled.
+func (c *Config) validateEconomy() error {
+	l, g, d := c.Loyalty, c.Gamble, c.Duel
+	switch {
+	// A non-positive interval would never award anything.
+	case l.IntervalSeconds <= 0:
+		return fmt.Errorf("loyalty.interval_seconds must be > 0 when loyalty.enabled")
+	// Negative would drain balances for watching.
+	case l.PointsPerInterval < 0:
+		return fmt.Errorf("loyalty.points_per_interval must be >= 0")
+	case l.SubMultiplier <= 0 || l.FollowerMultiplier <= 0:
+		return fmt.Errorf("loyalty.sub_multiplier and loyalty.follower_multiplier must be > 0 (1 means no bonus)")
+	case g.WinChance < 0 || g.WinChance > 1:
+		return fmt.Errorf("gamble.win_chance must be between 0 and 1")
+	// Negative takes points on a win; huge values overflow the payout.
+	case g.PayoutMultiplier < 0 || g.PayoutMultiplier > 1000:
+		return fmt.Errorf("gamble.payout_multiplier must be between 0 and 1000")
+	case d.AcceptSeconds <= 0:
+		return fmt.Errorf("duel.accept_seconds must be > 0")
+	}
+	if err := validateWagers("gamble", g.CooldownSeconds, g.MinWager, g.MaxWager); err != nil {
+		return err
+	}
+	return validateWagers("duel", d.CooldownSeconds, d.MinWager, d.MaxWager)
+}
+
+// validateWagers checks a game's cooldown and wager bounds. A max of 0 means
+// no cap.
+func validateWagers(game string, cooldown int, minWager, maxWager int64) error {
+	switch {
+	case cooldown < 0:
+		return fmt.Errorf("%s.cooldown_seconds must be >= 0", game)
+	case minWager < 0 || maxWager < 0:
+		return fmt.Errorf("%s.min_wager and %s.max_wager must be >= 0", game, game)
+	case maxWager > 0 && maxWager < minWager:
+		return fmt.Errorf("%s.max_wager (%d) is below %s.min_wager (%d); no wager could satisfy both", game, maxWager, game, minWager)
 	}
 	return nil
 }

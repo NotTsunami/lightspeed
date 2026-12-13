@@ -40,7 +40,7 @@ func TestNoAwardsWhileOffline(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	cfg := config.LoyaltyConfig{Enabled: true, IntervalSeconds: 60, PointsPerInterval: 10}
+	cfg := config.LoyaltyConfig{Enabled: true, IntervalSeconds: 60, PointsPerInterval: 10, SubMultiplier: 2, FollowerMultiplier: 1.5}
 	m := New(st, cfg)
 	live := false
 	m.SetLiveCheck(func() bool { return live })
@@ -75,7 +75,7 @@ func TestAwardCreditsWatchTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	cfg := config.LoyaltyConfig{Enabled: true, IntervalSeconds: 300, PointsPerInterval: 10, EarnWhileOffline: true}
+	cfg := config.LoyaltyConfig{Enabled: true, IntervalSeconds: 300, PointsPerInterval: 10, SubMultiplier: 2, FollowerMultiplier: 1.5, EarnWhileOffline: true}
 	m := New(st, cfg)
 	live := true
 	m.SetLiveCheck(func() bool { return live })

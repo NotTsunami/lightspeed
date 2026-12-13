@@ -9,10 +9,10 @@ import (
 
 func presetEngine(names ...string) *Engine {
 	return New(config.FiltersConfig{
-		Enabled:         true,
-		ProfanityAction: "delete",
-		TimeoutSeconds:  600,
-		Presets:         names,
+		Enabled:        true,
+		Action:         "delete",
+		TimeoutSeconds: 600,
+		Presets:        names,
 	})
 }
 
@@ -51,7 +51,7 @@ func TestProfanityPreset(t *testing.T) {
 // words that fit it, and never the word or pattern that matched.
 func TestVerdictSaysWhatButNotHow(t *testing.T) {
 	e := New(config.FiltersConfig{
-		Enabled: true, ProfanityAction: "timeout", TimeoutSeconds: 600,
+		Enabled: true, Action: "timeout", TimeoutSeconds: 600,
 		BlockedWords:    []string{"secretword"},
 		BlockedPatterns: []string{`(?i)buy\s+followers`},
 		Presets:         []string{"profanity", "ascii_spam", "caps_spam", "repeated_chars", "link_spam"},
@@ -146,7 +146,7 @@ func TestEmotesAreNotShouting(t *testing.T) {
 		t.Errorf("%q should still be blocked: the prose is all caps", shouting.Text)
 	}
 	// The other filters read the whole message, emotes included.
-	link := New(config.FiltersConfig{Enabled: true, ProfanityAction: "delete", Presets: []string{"link_spam"}, BlockedWords: []string{"kappa"}})
+	link := New(config.FiltersConfig{Enabled: true, Action: "delete", Presets: []string{"link_spam"}, BlockedWords: []string{"kappa"}})
 	if !link.Check(Message{Text: "Kappa", Prose: ""}).Blocked {
 		t.Error("a blocked word that is also an emote should still be blocked")
 	}
@@ -187,14 +187,14 @@ func TestLinkSpamPreset(t *testing.T) {
 
 // Presets must do nothing when the engine as a whole is disabled.
 func TestPresetsDisabledEngine(t *testing.T) {
-	e := New(config.FiltersConfig{Enabled: false, ProfanityAction: "delete", Presets: []string{"profanity", "link_spam"}})
+	e := New(config.FiltersConfig{Enabled: false, Action: "delete", Presets: []string{"profanity", "link_spam"}})
 	if e.check("fuck this https://x.com").Blocked {
 		t.Error("disabled engine must not block")
 	}
 }
 
 func TestProfanityNoCrossWordFalsePositives(t *testing.T) {
-	e := New(config.FiltersConfig{Enabled: true, ProfanityAction: "delete", Presets: []string{"profanity"}})
+	e := New(config.FiltersConfig{Enabled: true, Action: "delete", Presets: []string{"profanity"}})
 	for _, m := range []string{"this hit hard", "I was hit by lag", "bash it", "class hole", "up rick", "this lutefisk"} {
 		if e.check(m).Blocked {
 			t.Errorf("false positive on %q", m)
@@ -208,7 +208,7 @@ func TestProfanityNoCrossWordFalsePositives(t *testing.T) {
 }
 
 func TestBlockedPhraseSpansWords(t *testing.T) {
-	e := New(config.FiltersConfig{Enabled: true, ProfanityAction: "delete", BlockedWords: []string{"free robux"}})
+	e := New(config.FiltersConfig{Enabled: true, Action: "delete", BlockedWords: []string{"free robux"}})
 	if !e.check("get FREE   robux now").Blocked {
 		t.Error("multi-word blocked phrase not matched")
 	}
@@ -218,7 +218,7 @@ func TestBlockedPhraseSpansWords(t *testing.T) {
 }
 
 func BenchmarkCheckProfanity(b *testing.B) {
-	e := New(config.FiltersConfig{Enabled: true, ProfanityAction: "delete", Presets: []string{"profanity", "caps_spam", "link_spam"}})
+	e := New(config.FiltersConfig{Enabled: true, Action: "delete", Presets: []string{"profanity", "caps_spam", "link_spam"}})
 	for b.Loop() {
 		e.check("that was a really good play, gg everyone! see you next stream")
 	}

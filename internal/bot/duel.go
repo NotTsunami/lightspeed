@@ -76,10 +76,7 @@ func (b *Bot) cmdDuel(m Message, args []string) {
 			return
 		}
 
-		accept := time.Duration(b.cfg.Duel.AcceptSeconds) * time.Second
-		if accept <= 0 {
-			accept = 60 * time.Second
-		}
+		accept := seconds(b.cfg.Duel.AcceptSeconds)
 		b.duelMu.Lock()
 		// Someone else's open challenge stands until the target answers it or it
 		// expires; replacing it would let a third chatter cancel a duel.

@@ -85,19 +85,19 @@ func (m *Manager) MarkActive(id, login string) {
 
 func (m *Manager) multiplier(u store.User) float64 {
 	mult := 1.0
-	if u.IsSub && m.cfg.SubMultiplier > 0 {
+	if u.IsSub {
 		mult *= m.cfg.SubMultiplier
 	}
-	if u.IsFollower && m.cfg.FollowerMultiplier > 0 {
+	if u.IsFollower {
 		mult *= m.cfg.FollowerMultiplier
 	}
 	return mult
 }
 
-// Run awards points every interval until ctx is cancelled.
+// Run awards points every interval until ctx is cancelled. With loyalty off
+// it returns at once.
 func (m *Manager) Run(ctx context.Context) {
-	if !m.cfg.Enabled || m.cfg.IntervalSeconds <= 0 {
-		<-ctx.Done()
+	if !m.cfg.Enabled {
 		return
 	}
 	interval := time.Duration(m.cfg.IntervalSeconds) * time.Second

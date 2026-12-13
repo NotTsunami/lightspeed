@@ -9,7 +9,7 @@ import (
 
 func filtersWith(action string) func(*config.Config) {
 	return func(c *config.Config) {
-		c.Filters = config.FiltersConfig{Enabled: true, ProfanityAction: action, TimeoutSeconds: 600, BlockedWords: []string{"badword"}}
+		c.Filters = config.FiltersConfig{Enabled: true, Action: action, TimeoutSeconds: 600, BlockedWords: []string{"badword"}}
 	}
 }
 

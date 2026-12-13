@@ -190,7 +190,8 @@ func newStoppableBot(t *testing.T, bot Account, mutate func(*config.Config)) (*B
 	cfg := &config.Config{}
 	cfg.Twitch.Channel = "mychannel"
 	cfg.Commands.Prefix = "!"
-	cfg.Loyalty = config.LoyaltyConfig{Enabled: true, IntervalSeconds: 300, PointsPerInterval: 10, CurrencyName: "points"}
+	cfg.Loyalty = config.LoyaltyConfig{Enabled: true, IntervalSeconds: 300, PointsPerInterval: 10, SubMultiplier: 2, FollowerMultiplier: 1.5, CurrencyName: "points"}
+	cfg.Duel.AcceptSeconds = 60
 	cfg.Shoutout = config.ShoutoutConfig{Enabled: true, Native: true, AutoOnRaid: true, MinRaidViewers: 5, Message: config.DefaultShoutoutMessage}
 	if mutate != nil {
 		mutate(cfg)

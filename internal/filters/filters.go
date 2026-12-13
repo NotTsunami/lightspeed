@@ -134,7 +134,7 @@ type Engine struct {
 func New(cfg config.FiltersConfig) *Engine {
 	e := &Engine{
 		enabled:        cfg.Enabled,
-		action:         Action(cfg.ProfanityAction),
+		action:         Action(cfg.Action),
 		timeoutSeconds: cfg.TimeoutSeconds,
 	}
 	if user := newWordSet(ruleWord, cfg.BlockedWords); len(user.entries) > 0 {

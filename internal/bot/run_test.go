@@ -64,7 +64,7 @@ func TestRunStopsWorkBeforeReturning(t *testing.T) {
 // chatter poll marks a lurker present, and the award loop pays them.
 func TestRunAwardsLurkers(t *testing.T) {
 	b, st, tw, stop := newStoppableBot(t, Account{ID: testBotID, Login: "lightspeedbot"}, func(c *config.Config) {
-		c.Loyalty = config.LoyaltyConfig{Enabled: true, IntervalSeconds: 1, PointsPerInterval: 10, CurrencyName: "points"}
+		c.Loyalty = config.LoyaltyConfig{Enabled: true, IntervalSeconds: 1, PointsPerInterval: 10, SubMultiplier: 2, FollowerMultiplier: 1.5, CurrencyName: "points"}
 		c.Timers = []config.TimerConfig{{Name: "t", IntervalSeconds: 3600, Message: "hi"}}
 	})
 	tw.live = true

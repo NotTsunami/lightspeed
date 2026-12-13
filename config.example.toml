@@ -99,8 +99,10 @@ enabled = true
 
 [filters]
 enabled = true
-profanity_action = "delete"  # delete | timeout | warn
-# Must be 1 to 1209600 (14 days); Twitch treats 0 as a permanent ban.
+# What happens to a message any rule below matches: delete | timeout | warn.
+action = "delete"
+# For the timeout action: 1 to 1209600 (14 days). Twitch treats 0 as a
+# permanent ban.
 timeout_seconds = 600
 # Words and phrases, matched as whole words: "ass" blocks "ass", "a$$" and
 # "a s s", but not "class". A * matches inside longer words: "scam*" also

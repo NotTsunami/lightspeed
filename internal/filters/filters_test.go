@@ -14,7 +14,7 @@ func (e *Engine) check(text string) Result {
 func newTestEngine(words []string, patterns []string) *Engine {
 	return New(config.FiltersConfig{
 		Enabled:         true,
-		ProfanityAction: "delete",
+		Action:          "delete",
 		TimeoutSeconds:  600,
 		BlockedWords:    words,
 		BlockedPatterns: patterns,
@@ -58,7 +58,7 @@ func TestEnginePattern(t *testing.T) {
 }
 
 func TestDisabledEngine(t *testing.T) {
-	e := New(config.FiltersConfig{Enabled: false, ProfanityAction: "delete", BlockedWords: []string{"x"}})
+	e := New(config.FiltersConfig{Enabled: false, Action: "delete", BlockedWords: []string{"x"}})
 	if e.check("x").Blocked {
 		t.Error("disabled engine must not block")
 	}

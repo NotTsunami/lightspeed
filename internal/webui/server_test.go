@@ -62,7 +62,7 @@ func TestPostValidConfigPersists(t *testing.T) {
 	s := NewServer(path)
 
 	body := `{"Twitch":{"Channel":"Chan"},"Auth":{"ClientID":"abc"},
-		"Commands":{"Prefix":"!"},"Filters":{"ProfanityAction":"delete"},
+		"Commands":{"Prefix":"!"},"Filters":{"Action":"delete"},
 		"Gamble":{"WinChance":0.5}}`
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewBufferString(body))
@@ -91,7 +91,7 @@ func TestPostInvalidConfigRejected(t *testing.T) {
 
 	// win_chance out of range -> validation error.
 	body := `{"Twitch":{"Channel":"c"},"Auth":{"ClientID":"x"},
-		"Filters":{"ProfanityAction":"delete"},"Gamble":{"WinChance":5}}`
+		"Filters":{"Action":"delete"},"Gamble":{"WinChance":5}}`
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewBufferString(body))
 	req.Host, req.RemoteAddr = "127.0.0.1:8077", "127.0.0.1:50000"
@@ -113,7 +113,7 @@ func TestUnmanagedFieldsPreserved(t *testing.T) {
 	seed.Auth.ClientID = "cid"
 	seed.Commands.Prefix = "!"
 	seed.Timers = []config.TimerConfig{{Name: "t", IntervalSeconds: 60, Message: "hi"}}
-	seed.Filters.ProfanityAction = "delete"
+	seed.Filters.Action = "delete"
 	seed.Gamble.WinChance = 0.5
 	if err := config.Save(path, seed); err != nil {
 		t.Fatalf("seed save: %v", err)
@@ -122,7 +122,7 @@ func TestUnmanagedFieldsPreserved(t *testing.T) {
 	s := NewServer(path)
 	// A UI payload: the page never sends timers.
 	body := `{"Twitch":{"Channel":"chan"},"Auth":{"ClientID":"cid"},
-		"Commands":{"Prefix":"!"},"Filters":{"ProfanityAction":"delete"},"Gamble":{"WinChance":0.5}}`
+		"Commands":{"Prefix":"!"},"Filters":{"Action":"delete"},"Gamble":{"WinChance":0.5}}`
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewBufferString(body))
 	req.Host, req.RemoteAddr = "127.0.0.1", "127.0.0.1:50000"
@@ -150,7 +150,7 @@ func TestCustomCommandsManagedByUI(t *testing.T) {
 	// Create a command via a UI-shaped payload that includes the Custom array.
 	body := `{"Twitch":{"Channel":"chan"},"Auth":{"ClientID":"cid"},
 		"Commands":{"Prefix":"!","Custom":[{"Name":"discord","Response":"join {user}","CooldownSeconds":5}]},
-		"Filters":{"ProfanityAction":"delete"},"Gamble":{"WinChance":0.5}}`
+		"Filters":{"Action":"delete"},"Gamble":{"WinChance":0.5}}`
 	if code := postConfig(t, s, body); code != http.StatusOK {
 		t.Fatalf("create custom command: status %d", code)
 	}
@@ -165,7 +165,7 @@ func TestCustomCommandsManagedByUI(t *testing.T) {
 	// Now submit an explicit empty array -> commands cleared.
 	body = `{"Twitch":{"Channel":"chan"},"Auth":{"ClientID":"cid"},
 		"Commands":{"Prefix":"!","Custom":[]},
-		"Filters":{"ProfanityAction":"delete"},"Gamble":{"WinChance":0.5}}`
+		"Filters":{"Action":"delete"},"Gamble":{"WinChance":0.5}}`
 	if code := postConfig(t, s, body); code != http.StatusOK {
 		t.Fatalf("clear custom commands: status %d", code)
 	}
@@ -182,7 +182,7 @@ func TestCustomCommandInjectionRejected(t *testing.T) {
 	s := NewServer(filepath.Join(dir, "config.toml"))
 	body := `{"Twitch":{"Channel":"chan"},"Auth":{"ClientID":"cid"},
 		"Commands":{"Prefix":"!","Custom":[{"Name":"x","Response":"/ban {user}"}]},
-		"Filters":{"ProfanityAction":"delete"},"Gamble":{"WinChance":0.5}}`
+		"Filters":{"Action":"delete"},"Gamble":{"WinChance":0.5}}`
 	if code := postConfig(t, s, body); code != http.StatusUnprocessableEntity {
 		t.Fatalf("expected 422 for injection response, got %d", code)
 	}
@@ -248,7 +248,7 @@ func TestSaveKeepsEventAnnouncements(t *testing.T) {
 	}
 
 	s := NewServer(path)
-	body := `{"Twitch":{"Channel":"chan"},"Auth":{"ClientID":"abc"},"Loyalty":{"Enabled":true,"IntervalSeconds":60,"CurrencyName":"points"},"Gamble":{"WinChance":0.5,"PayoutMultiplier":2},"Filters":{"ProfanityAction":"delete","TimeoutSeconds":600},"Commands":{"Prefix":"!"}}`
+	body := `{"Twitch":{"Channel":"chan"},"Auth":{"ClientID":"abc"},"Loyalty":{"Enabled":true,"IntervalSeconds":60,"CurrencyName":"points"},"Gamble":{"WinChance":0.5,"PayoutMultiplier":2},"Filters":{"Action":"delete","TimeoutSeconds":600},"Commands":{"Prefix":"!"}}`
 	req := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewBufferString(body))
 	req.Host, req.RemoteAddr = "127.0.0.1:8077", "127.0.0.1:50000"
 	rec := httptest.NewRecorder()
@@ -327,7 +327,7 @@ func TestConcurrentSavesKeepDiskOnlySections(t *testing.T) {
 
 	s := NewServer(path)
 	body := `{"Twitch":{"Channel":"chan"},"Auth":{"ClientID":"cid"},
-		"Commands":{"Prefix":"!"},"Filters":{"ProfanityAction":"delete"},"Gamble":{"WinChance":0.5}}`
+		"Commands":{"Prefix":"!"},"Filters":{"Action":"delete"},"Gamble":{"WinChance":0.5}}`
 	var wg sync.WaitGroup
 	for range 25 {
 		wg.Go(func() {
