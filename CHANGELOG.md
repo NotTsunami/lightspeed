@@ -1,5 +1,27 @@
 # Changelog
 
+## v1.2.2 (2026-12-13)
+
+### Changed
+
+- `!commands` answers in one message. It lists the built-in commands, and
+  `!commands custom` lists the text commands; a long list is split into pages
+  (`!commands custom 2`). Mod-only commands are listed only to mods. Each list
+  is answered at most once every 30 seconds, except to mods and VIPs.
+
+### Fixed
+
+- With `ignore_shared_chat`, the bot is now silent for the whole session:
+  timers, alerts and raid shoutouts were still being posted to every channel
+  in it. Follows and subs are still recorded.
+- The link filter catches bare domains under any top-level domain, such as
+  `example.ru` or `free.shop`, instead of 16 common ones. Words that happen to
+  end in one, like `readme.md` or `hello.world`, now count as links too;
+  `!permit` lets a viewer past.
+- A blank `database.path` or `auth.token_path` now uses the default file. A
+  blank database path used to give a temporary database that lost every point
+  on restart.
+
 ## v1.2.1 (2026-12-13)
 
 ### Changed
