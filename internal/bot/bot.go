@@ -67,7 +67,10 @@ type Bot struct {
 	// which sets its chat rate limit.
 	elevated atomic.Bool
 
-	custom map[string]config.CustomCommand // by name
+	// custom holds the text commands by name: the config file's, and those
+	// moderators added from chat. customMu guards it, since chat can change it.
+	customMu sync.RWMutex
+	custom   map[string]customCommand
 
 	outbound chan string // drained by runSender
 
@@ -112,7 +115,11 @@ type Bot struct {
 
 // New constructs a Bot for broadcasterID's channel, chatting as bot. Cancelling
 // ctx shuts it down. Call Run with a source of events for HandleEvent.
-func New(ctx context.Context, cfg *config.Config, st *store.Store, tw Twitch, broadcasterID string, bot Account) *Bot {
+func New(ctx context.Context, cfg *config.Config, st *store.Store, tw Twitch, broadcasterID string, bot Account) (*Bot, error) {
+	custom, err := loadCustomCommands(cfg, st)
+	if err != nil {
+		return nil, fmt.Errorf("load the commands added from chat: %w", err)
+	}
 	b := &Bot{
 		ctx:           ctx,
 		cfg:           cfg,
@@ -122,7 +129,7 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, tw Twitch, br
 		loyalty:       loyalty.New(st, cfg.Loyalty, bot.Login), // the bot never earns its own points
 		broadcasterID: broadcasterID,
 		botID:         bot.ID,
-		custom:        customByName(cfg.Commands.Custom),
+		custom:        custom,
 		outbound:      make(chan string, 256),
 		lastCmd:       newCooldowns(),
 		gambleCD:      newCooldowns(),
@@ -142,15 +149,7 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, tw Twitch, br
 		b.elevated.Store(true)
 	}
 	b.loyalty.SetLiveCheck(b.Live)
-	return b
-}
-
-func customByName(cmds []config.CustomCommand) map[string]config.CustomCommand {
-	m := make(map[string]config.CustomCommand, len(cmds))
-	for _, cc := range cmds {
-		m[cc.Name] = cc
-	}
-	return m
+	return b, nil
 }
 
 // Run reads the stream's state, then runs the event source, the periodic work
@@ -587,10 +586,10 @@ func (b *Bot) sweep(now time.Time) {
 	b.gambleCD.sweep(now, fixedWindow(seconds(b.cfg.Gamble.CooldownSeconds)))
 	b.duelCD.sweep(now, fixedWindow(seconds(b.cfg.Duel.CooldownSeconds)))
 	b.customCD.sweep(now, func(name string) time.Duration {
-		if cc, ok := b.custom[name]; ok {
+		if cc, ok := b.customCommand(name); ok {
 			return seconds(cc.CooldownSeconds)
 		}
-		return -1 // no longer configured
+		return -1 // the command is gone
 	})
 
 	b.duelMu.Lock()

@@ -411,6 +411,90 @@ func TestPathWithURICharacters(t *testing.T) {
 	st.Close()
 }
 
+func TestCommandsRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cmd.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, response := range map[string]string{"discord": "old link", "hugs": "hug {count}"} {
+		if err := st.SaveCommand(name, response); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.SaveCommand("discord", "new link"); err != nil { // replaces
+		t.Fatal(err)
+	}
+	if _, err := st.IncrCounter(CommandCounter("hugs")); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	st, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	got := map[string]string{}
+	cmds, err := st.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cmds {
+		got[c.Name] = c.Response
+	}
+	if len(got) != 2 || got["discord"] != "new link" || got["hugs"] != "hug {count}" {
+		t.Fatalf("commands after reopening = %v", got)
+	}
+
+	if err := st.DeleteCommand("hugs"); err != nil {
+		t.Fatal(err)
+	}
+	if cmds, _ := st.Commands(); len(cmds) != 1 || cmds[0].Name != "discord" {
+		t.Fatalf("after deleting hugs: %+v", cmds)
+	}
+	if n, _ := st.IncrCounter(CommandCounter("hugs")); n != 1 {
+		t.Fatalf("a deleted command's counter survived: next value %d", n)
+	}
+	if err := st.DeleteCommand("never-existed"); err != nil {
+		t.Fatalf("deleting a missing command: %v", err)
+	}
+}
+
+// TestOlderDatabaseIsUpgraded: a database at the first released schema gains
+// the later tables and keeps its data.
+func TestOlderDatabaseIsUpgraded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v1.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(schemaV1 + `; PRAGMA user_version = 1;
+INSERT INTO users(id, login, points) VALUES ('1', 'viewer', 900);
+INSERT INTO counters(name, value) VALUES ('cmd:hugs', 7);`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("open a version 1 database: %v", err)
+	}
+	defer st.Close()
+	if v := schemaVersionOf(t, st.db); v != len(migrations) {
+		t.Fatalf("user_version = %d, want %d", v, len(migrations))
+	}
+	if u := st.Get("1", ""); u.Points != 900 || u.Login != "viewer" {
+		t.Fatalf("existing viewer changed: %+v", u)
+	}
+	if n, err := st.IncrCounter("cmd:hugs"); err != nil || n != 8 {
+		t.Fatalf("existing counter = %d, %v; want 8", n, err)
+	}
+	if err := st.SaveCommand("new", "works"); err != nil {
+		t.Fatalf("the commands table is missing after the upgrade: %v", err)
+	}
+}
+
 func schemaVersionOf(t *testing.T, db *sql.DB) int {
 	t.Helper()
 	var v int

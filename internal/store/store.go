@@ -62,7 +62,7 @@ type cached struct {
 // migrations[v] is the SQL that upgrades a database at schema version v to
 // v+1; the version is stored in SQLite's user_version. An empty database is
 // version 0. To change the schema, append a step.
-var migrations = []string{schemaV1}
+var migrations = []string{schemaV1, schemaV2}
 
 // schemaV1 is the first released schema.
 const schemaV1 = `
@@ -87,6 +87,14 @@ CREATE INDEX idx_users_login ON users(login);
 CREATE TABLE counters (
     name  TEXT PRIMARY KEY,
     value INTEGER NOT NULL DEFAULT 0
+);
+`
+
+// schemaV2 adds the text commands moderators manage from chat.
+const schemaV2 = `
+CREATE TABLE commands (
+    name     TEXT PRIMARY KEY,
+    response TEXT NOT NULL
 );
 `
 
@@ -432,6 +440,57 @@ func (s *Store) IncrCounter(name string) (int64, error) {
         RETURNING value`, name).Scan(&v)
 	return v, err
 }
+
+// Command is a text command added from chat.
+type Command struct {
+	Name     string
+	Response string
+}
+
+// Commands returns every command added from chat.
+func (s *Store) Commands() ([]Command, error) {
+	rows, err := s.db.Query(`SELECT name, response FROM commands`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Command
+	for rows.Next() {
+		var c Command
+		if err := rows.Scan(&c.Name, &c.Response); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// SaveCommand adds a chat command or replaces its response.
+func (s *Store) SaveCommand(name, response string) error {
+	_, err := s.db.Exec(`
+        INSERT INTO commands(name, response) VALUES(?, ?)
+        ON CONFLICT(name) DO UPDATE SET response = excluded.response`, name, response)
+	return err
+}
+
+// DeleteCommand removes a chat command and its {count} counter.
+func (s *Store) DeleteCommand(name string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`DELETE FROM commands WHERE name = ?`, name); err == nil {
+		_, err = tx.Exec(`DELETE FROM counters WHERE name = ?`, CommandCounter(name))
+	}
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+// CommandCounter names the counter behind a command's {count} placeholder.
+func CommandCounter(command string) string { return "cmd:" + command }
 
 // SetSub sets a user's subscriber status.
 func (s *Store) SetSub(id, login string, isSub bool) {

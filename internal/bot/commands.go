@@ -51,6 +51,7 @@ func init() {
 		"8ball":       {run: (*Bot).cmdEightBall, feature: func(c *config.Config) bool { return c.Fun.Enabled }, listed: true},
 		"so":          {run: (*Bot).cmdShoutout, feature: func(c *config.Config) bool { return c.Shoutout.Enabled }, modOnly: true},
 		"permit":      {run: (*Bot).cmdPermit, feature: func(c *config.Config) bool { return c.Filters.Enabled }, modOnly: true},
+		"command":     {run: (*Bot).cmdCommand, modOnly: true},
 	}
 }
 
@@ -263,46 +264,17 @@ func pointsVerb(amount int64) (verb, prep string, shown int64) {
 // cmdCommands lists the custom commands and the listed built-ins that can run.
 func (b *Bot) cmdCommands(m Message) {
 	p := b.cfg.Commands.Prefix
-	names := make([]string, 0, len(builtins)+len(b.custom))
+	var names []string
 	for name, bc := range builtins {
 		if bc.listed && b.available(name, bc) {
 			names = append(names, p+name)
 		}
 	}
+	b.customMu.RLock()
 	for name := range b.custom {
 		names = append(names, p+name)
 	}
+	b.customMu.RUnlock()
 	slices.Sort(names)
 	b.reply(m, "commands: "+strings.Join(names, " "))
-}
-
-// cmdCustom runs a custom command, honoring its mod-only gate and cooldown.
-func (b *Bot) cmdCustom(m Message, cmd string) {
-	cc, ok := b.custom[cmd]
-	if !ok {
-		return
-	}
-	if cc.ModOnly && !isPrivileged(m.User.Badges) {
-		return
-	}
-	// An exempt chatter's use neither waits for the cooldown nor restarts it.
-	if !isExempt(m.User.Badges) && !b.customCD.try(cmd, seconds(cc.CooldownSeconds), time.Now()) {
-		return
-	}
-	b.say(b.expand(cc, m))
-}
-
-// expand fills in a custom response. The {count} counter only increments when
-// the response uses it.
-func (b *Bot) expand(cc config.CustomCommand, m Message) string {
-	out := cc.Response
-	out = strings.ReplaceAll(out, "{user}", m.User.DisplayName)
-	out = strings.ReplaceAll(out, "{channel}", b.cfg.Twitch.Channel)
-	if strings.Contains(out, "{count}") {
-		count, err := b.store.IncrCounter("cmd:" + cc.Name)
-		if err == nil {
-			out = strings.ReplaceAll(out, "{count}", fmt.Sprint(count))
-		}
-	}
-	return out
 }

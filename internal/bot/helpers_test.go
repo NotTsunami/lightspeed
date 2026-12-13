@@ -198,7 +198,10 @@ func newStoppableBot(t *testing.T, bot Account, mutate func(*config.Config)) (*B
 	}
 	tw := &fakeTwitch{}
 	ctx, stop := context.WithCancel(context.Background())
-	b := New(ctx, cfg, st, tw, testChannelID, bot)
+	b, err := New(ctx, cfg, st, tw, testChannelID, bot)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Runs before the store closes: stop the bot and let its jobs finish.
 	t.Cleanup(func() {
 		stop()

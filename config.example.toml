@@ -26,10 +26,13 @@ prefix = "!"
 
 # Built-in commands to turn off, by name (disabling one disables its aliases):
 # ping, points, gamble, duel, accept, decline, leaderboard, give, addpoints,
-# uptime, followage, watchtime, commands, 8ball, stats, so, permit.
+# uptime, followage, watchtime, commands, 8ball, stats, so, permit, command.
 # disabled = ["gamble", "duel"]
 
 # Text commands. Placeholders: {user} {channel} {count} (a persistent counter).
+# Moderators can also add them from chat with `!command add <name> <response>`
+# (and edit or remove those); chat's commands are kept in the database and
+# can't replace the ones listed here.
 # [[commands.custom]]
 # name = "discord"
 # response = "Join the Discord: https://discord.gg/example"

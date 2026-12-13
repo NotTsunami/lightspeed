@@ -151,6 +151,7 @@ var BuiltinCommands = []BuiltinCommand{
 	{"stats", []string{"gamblestats"}, "Show your (or another chatter's) gamble record."},
 	{"so", []string{"shoutout"}, "Mod-only: shout out another streamer."},
 	{"permit", nil, "Mod-only: let a viewer post links for a short while."},
+	{"command", []string{"cmd"}, "Mod-only: add, edit or remove a text command from chat."},
 }
 
 // canonicalCommand maps every built-in name and alias to its canonical name.

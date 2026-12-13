@@ -121,8 +121,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	b := bot.New(ctx, cfg, st, hx.Channel(broadcasterID, botUser.UserID), broadcasterID,
+	b, err := bot.New(ctx, cfg, st, hx.Channel(broadcasterID, botUser.UserID), broadcasterID,
 		bot.Account{ID: botUser.UserID, Login: botUser.Login})
+	if err != nil {
+		return err
+	}
 	es := eventsub.New("", hx, eventSubSpecs(broadcasterID, botUser.UserID), b.HandleEvent)
 
 	log().Infow("starting lightspeed", "channel", cfg.Twitch.Channel, "chatting_as", botUser.Login)
