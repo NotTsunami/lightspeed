@@ -5,9 +5,12 @@ tokens*.json
 *.db-wal
 *.db-shm
 *.db.lock
+# Left behind if an atomic write is interrupted; may hold a token
+*.tmp
 
 # Build output
 /bin/
+/dist/
 *.exe
 
 # OS / editor
