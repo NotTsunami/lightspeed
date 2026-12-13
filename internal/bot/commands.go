@@ -52,6 +52,8 @@ func init() {
 		"so":          {run: (*Bot).cmdShoutout, feature: func(c *config.Config) bool { return c.Shoutout.Enabled }, modOnly: true},
 		"permit":      {run: (*Bot).cmdPermit, feature: func(c *config.Config) bool { return c.Filters.Enabled }, modOnly: true},
 		"command":     {run: (*Bot).cmdCommand, modOnly: true},
+		// The loyalty module is the whole points economy, win rate included.
+		"gamblewinrate": {run: (*Bot).cmdGambleWinRate, feature: loyaltyOn, modOnly: true},
 	}
 }
 

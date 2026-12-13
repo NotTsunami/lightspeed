@@ -72,6 +72,43 @@ func ParseAmount(input string) (int64, error) {
 	return amount, nil
 }
 
+// ErrRate is returned by ParseRate.
+var ErrRate = errors.New("a rate is a number from 0 to 1, or a percentage from 0% to 100%")
+
+// ParseRate reads a probability: a decimal from 0 to 1 ("0.45", "1.0"), or a
+// percentage from 0% to 100% ("45%", "12.5 %"). A bare number above 1 is
+// refused rather than guessed to be a percentage, and only plain decimals are
+// read: no signs, exponents, "nan" or "inf".
+func ParseRate(input string) (float64, error) {
+	s, percent := strings.CutSuffix(strings.TrimSpace(input), "%")
+	s = strings.TrimSpace(s)
+	digits, dots := 0, 0
+	for _, r := range s {
+		switch {
+		case r >= '0' && r <= '9':
+			digits++
+		case r == '.':
+			dots++
+		default:
+			return 0, ErrRate
+		}
+	}
+	if digits == 0 || dots > 1 {
+		return 0, ErrRate
+	}
+	rate, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return 0, ErrRate
+	}
+	if percent {
+		rate /= 100
+	}
+	if rate > 1 {
+		return 0, ErrRate
+	}
+	return rate, nil
+}
+
 // parseScaled parses a signed decimal with an optional k or m suffix,
 // truncated to whole points.
 func parseScaled(s string) (int64, error) {

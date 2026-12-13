@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -63,6 +64,9 @@ type Bot struct {
 	sharedChat atomic.Bool
 	// chatLines counts the channel's chat messages, which timers wait on.
 	chatLines atomic.Int64
+	// winChance is the gamble win chance as float64 bits: the config's, until a
+	// moderator changes it with !gamblewinrate.
+	winChance atomic.Uint64
 	// elevated is whether the bot is the broadcaster, a moderator or a VIP,
 	// which sets its chat rate limit.
 	elevated atomic.Bool
@@ -149,6 +153,7 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, tw Twitch, br
 		b.elevated.Store(true)
 	}
 	b.loyalty.SetLiveCheck(b.Live)
+	b.winChance.Store(math.Float64bits(cfg.Gamble.WinChance))
 	return b, nil
 }
 

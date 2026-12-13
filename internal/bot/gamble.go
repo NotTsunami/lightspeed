@@ -3,6 +3,7 @@ package bot
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -53,7 +54,7 @@ func (b *Bot) cmdGamble(m Message, args []string) {
 		return
 	}
 
-	res := loyalty.Play(wager, b.cfg.Gamble.WinChance, b.cfg.Gamble.PayoutMultiplier)
+	res := loyalty.Play(wager, b.gambleWinChance(), b.cfg.Gamble.PayoutMultiplier)
 	newBalance := b.store.SettleWager(m.User.ID, wager, res.Payout, res.Won)
 	b.gambleCD.mark(m.User.ID, time.Now())
 
@@ -62,6 +63,34 @@ func (b *Bot) cmdGamble(m Message, args []string) {
 	} else {
 		b.reply(m, gambleMessage(b.cfg.Gamble.LoseMessage, m.User.DisplayName, wager, wager, newBalance, cur))
 	}
+}
+
+func (b *Bot) gambleWinChance() float64 { return math.Float64frombits(b.winChance.Load()) }
+
+// cmdGambleWinRate handles the mod-only `!gamblewinrate [rate]`: with no
+// argument it shows the win chance, with one it sets it. The rate is a number
+// from 0 to 1 or a percentage. The change lasts until the bot restarts, when
+// gamble.win_chance applies again.
+func (b *Bot) cmdGambleWinRate(m Message, args []string) {
+	current := b.gambleWinChance()
+	if len(args) == 0 {
+		b.reply(m, "the gamble win rate is "+formatPercent(current)+".")
+		return
+	}
+	// Joined, so "45 %" reads the same as "45%".
+	rate, err := loyalty.ParseRate(strings.Join(args, ""))
+	if err != nil {
+		b.reply(m, "give a rate from 0 to 1, or a percentage: 0.45 or 45%.")
+		return
+	}
+	b.winChance.Store(math.Float64bits(rate))
+	log().Infow("gamble win rate changed from chat", "by", m.User.Name, "from", current, "to", rate)
+	b.reply(m, fmt.Sprintf("the gamble win rate is now %s, until the bot restarts (it was %s).", formatPercent(rate), formatPercent(current)))
+}
+
+// formatPercent renders a rate as a percentage with at most two decimals.
+func formatPercent(rate float64) string {
+	return strconv.FormatFloat(math.Round(rate*10000)/100, 'f', -1, 64) + "%"
 }
 
 // gambleMessage fills in a win or lose template. amount is the points won or

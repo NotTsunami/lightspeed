@@ -1,6 +1,9 @@
 package loyalty
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 func TestParseWager(t *testing.T) {
 	const balance = 1000
@@ -124,5 +127,47 @@ func TestFlipIsFairCoin(t *testing.T) {
 	// Expect ~50%. Allow a generous ±5% margin to keep the test non-flaky.
 	if heads < n*45/100 || heads > n*55/100 {
 		t.Fatalf("Flip looks biased: heads=%d of %d (%.1f%%)", heads, n, 100*float64(heads)/n)
+	}
+}
+
+func TestParseRate(t *testing.T) {
+	for in, want := range map[string]float64{
+		"0":      0,
+		"0.0":    0,
+		"0.45":   0.45,
+		".5":     0.5,
+		"1":      1,
+		"1.0":    1,
+		"1.":     1,
+		"0%":     0,
+		"45%":    0.45,
+		"12.5%":  0.125,
+		"100%":   1,
+		"100.0%": 1,
+		"0.5%":   0.005,
+		" 45 % ": 0.45,
+		"45 %":   0.45,
+		"050%":   0.5,
+		"0.333":  0.333,
+		"33.33%": 0.3333,
+	} {
+		got, err := ParseRate(in)
+		if err != nil || math.Abs(got-want) > 1e-12 {
+			t.Errorf("ParseRate(%q) = %v, %v; want %v", in, got, err, want)
+		}
+	}
+	for _, in := range []string{
+		"", " ", "%", ".", ".%", "abc",
+		"1.01", "2", "45", "100", // above 1 without a percent sign: not guessed
+		"100.1%", "150%", "1000%",
+		"-0.5", "-5%", "+0.5", "+5%",
+		"0,5", "45,5%", "1e-1", "5e1%", "0x1p-1", "1_0%",
+		"nan", "NaN", "inf", "Inf%", "infinity",
+		"45%%", "%45", "4 5%", "0.4.5", "50percent", "half",
+		"\u0664\u0665%", // digits of another script
+	} {
+		if got, err := ParseRate(in); err == nil {
+			t.Errorf("ParseRate(%q) = %v, want an error", in, got)
+		}
 	}
 }
