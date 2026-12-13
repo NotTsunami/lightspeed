@@ -102,7 +102,9 @@ type AuthConfig struct {
 type TwitchConfig struct {
 	Channel string `toml:"channel"`
 	// IgnoreSharedChat skips moderation and commands during a shared-chat
-	// session; your own viewers still earn watch time.
+	// session; your own viewers still earn watch time. On by default: the bot's
+	// replies would otherwise reach every channel in the session, and it would
+	// moderate and answer their viewers too.
 	IgnoreSharedChat bool `toml:"ignore_shared_chat"`
 }
 
@@ -296,6 +298,7 @@ func Load(path string) (*Config, error) {
 }
 
 func (c *Config) applyDefaults() {
+	c.Twitch.IgnoreSharedChat = true
 	c.Database.Path = "lightspeed.db"
 	c.Commands.Prefix = "!"
 	c.Auth.TokenPath = "tokens.json"

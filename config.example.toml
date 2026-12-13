@@ -3,8 +3,10 @@
 [twitch]
 channel = "mychannel"
 # Skip moderation and commands during a shared-chat session. Your own viewers
-# still earn watch time; viewers from the other channels don't.
-ignore_shared_chat = false
+# still earn watch time; viewers from the other channels don't. Set to false to
+# stay active: the bot then answers and moderates the other channels' viewers
+# as well, and its replies appear in every channel of the session.
+ignore_shared_chat = true
 
 [auth]
 # Required. Create an app at https://dev.twitch.tv/console/apps with Client Type

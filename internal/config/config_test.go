@@ -335,6 +335,31 @@ func TestLoyaltyIntervalValidation(t *testing.T) {
 }
 
 // TestLoadForEdit: a missing file gives defaults, a broken one is an error.
+// TestSharedChatIgnoredByDefault: a config that doesn't mention shared chat
+// stays out of it; one that opts in is respected.
+func TestSharedChatIgnoredByDefault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	write := func(extra string) {
+		t.Helper()
+		body := "[twitch]\nchannel = \"chan\"\n" + extra + "[auth]\nclient_id = \"cid\"\n"
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("")
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Twitch.IgnoreSharedChat {
+		t.Error("shared chat should be ignored unless the config says otherwise")
+	}
+	write("ignore_shared_chat = false\n")
+	if c, err = Load(path); err != nil || c.Twitch.IgnoreSharedChat {
+		t.Errorf("ignore_shared_chat = false was not respected (%v)", err)
+	}
+}
+
 func TestLoadForEdit(t *testing.T) {
 	dir := t.TempDir()
 	c, err := LoadForEdit(filepath.Join(dir, "missing.toml"))
