@@ -6,6 +6,11 @@ import (
 	"github.com/NotTsunami/lightspeed/internal/config"
 )
 
+// check runs a message with no emotes through the engine.
+func (e *Engine) check(text string) Result {
+	return e.Check(Message{Text: text, Prose: text})
+}
+
 func newTestEngine(words []string, patterns []string) *Engine {
 	return New(config.FiltersConfig{
 		Enabled:         true,
@@ -29,14 +34,14 @@ func TestEngineEvasion(t *testing.T) {
 		"b​adword",   // zero-width space
 	}
 	for _, msg := range blocked {
-		if !e.Check(msg).Blocked {
+		if !e.check(msg).Blocked {
 			t.Errorf("expected %q to be blocked", msg)
 		}
 	}
 
 	allowed := []string{"hello world", "that was bad", "a word"}
 	for _, msg := range allowed {
-		if e.Check(msg).Blocked {
+		if e.check(msg).Blocked {
 			t.Errorf("expected %q to be allowed", msg)
 		}
 	}
@@ -44,17 +49,17 @@ func TestEngineEvasion(t *testing.T) {
 
 func TestEnginePattern(t *testing.T) {
 	e := newTestEngine(nil, []string{`(?i)\bscam\b`})
-	if !e.Check("this is a SCAM link").Blocked {
+	if !e.check("this is a SCAM link").Blocked {
 		t.Error("expected pattern to block")
 	}
-	if e.Check("scamper around").Blocked {
+	if e.check("scamper around").Blocked {
 		t.Error("word-boundary pattern should not match 'scamper'")
 	}
 }
 
 func TestDisabledEngine(t *testing.T) {
 	e := New(config.FiltersConfig{Enabled: false, ProfanityAction: "delete", BlockedWords: []string{"x"}})
-	if e.Check("x").Blocked {
+	if e.check("x").Blocked {
 		t.Error("disabled engine must not block")
 	}
 }
@@ -67,7 +72,7 @@ func TestBlockedWordsMatchWholeWords(t *testing.T) {
 		"I was in class", "nice pass", "but why", "hello friends, help me",
 		"that was good", "that seems reliable", "as if", "I have 455 points", "he'll be back",
 	} {
-		if e.Check(m).Blocked {
+		if e.check(m).Blocked {
 			t.Errorf("false positive on %q", m)
 		}
 	}
@@ -75,7 +80,7 @@ func TestBlockedWordsMatchWholeWords(t *testing.T) {
 		"ass", "you ASS!", "a$$", "@$$", "4ss", "a s s", "asssss", "kick his ass, now",
 		"butt", "go to hell.", "h3ll", "1488", "oh goood",
 	} {
-		if !e.Check(m).Blocked {
+		if !e.check(m).Blocked {
 			t.Errorf("expected %q to be blocked", m)
 		}
 	}
@@ -85,12 +90,12 @@ func TestBlockedWordsMatchWholeWords(t *testing.T) {
 func TestBlockedWordWildcards(t *testing.T) {
 	e := newTestEngine([]string{"scam*", "*coin", "*spam*", "free *bux"}, nil)
 	for _, m := range []string{"scam", "scammer", "SCAMMING!", "dogecoin", "antispammer", "get free robux", "free bux"} {
-		if !e.Check(m).Blocked {
+		if !e.check(m).Blocked {
 			t.Errorf("expected %q to be blocked", m)
 		}
 	}
 	for _, m := range []string{"a scan", "coins", "coinage", "the spa", "bux for free", "freedom robux"} {
-		if e.Check(m).Blocked {
+		if e.check(m).Blocked {
 			t.Errorf("false positive on %q", m)
 		}
 	}
@@ -101,7 +106,7 @@ func TestBlockedWordWildcards(t *testing.T) {
 func TestUnmatchableEntriesAreDropped(t *testing.T) {
 	e := newTestEngine([]string{"*", "***", "!!!", "  ", "ok ***"}, nil)
 	for _, m := range []string{"hello", "ok then", "!!!", ""} {
-		if e.Check(m).Blocked {
+		if e.check(m).Blocked {
 			t.Errorf("unmatchable entry blocked %q", m)
 		}
 	}

@@ -244,7 +244,7 @@ func (b *Bot) onMessage(m Message) {
 	}
 
 	if !isPrivileged(m.User.Badges) {
-		if res := b.filters.Check(m.Message); res.Blocked {
+		if res := b.filters.Check(filters.Message{Text: m.Message, Prose: m.Prose}); res.Blocked {
 			b.applyModeration(m, res)
 			return
 		}

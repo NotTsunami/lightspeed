@@ -103,10 +103,21 @@ func (ws wordSet) matches(toks []token) bool {
 	return false
 }
 
-// heuristic judges the raw message; it backs the non-word presets.
+// Message is a chat message as the filters see it.
+type Message struct {
+	Text string
+	// Prose is Text without its emotes, cheermotes and mentions. The filters
+	// that judge how a message is written (caps, symbols) read it, so a row of
+	// emotes isn't shouting.
+	Prose string
+}
+
+// heuristic judges a message by its shape; it backs the non-word presets.
 type heuristic struct {
 	rule   rule
-	blocks func(raw string) bool
+	blocks func(string) bool
+	// prose makes it read Message.Prose instead of the whole text.
+	prose bool
 }
 
 // Engine evaluates messages against the configured rules.
@@ -144,7 +155,7 @@ func New(cfg config.FiltersConfig) *Engine {
 }
 
 // Check evaluates a chat message.
-func (e *Engine) Check(message string) Result {
+func (e *Engine) Check(m Message) Result {
 	// Nothing configured: skip normalizing.
 	if !e.enabled || (len(e.wordSets) == 0 && len(e.patterns) == 0 && len(e.heuristics) == 0) {
 		return Result{}
@@ -152,19 +163,23 @@ func (e *Engine) Check(message string) Result {
 
 	// Patterns see the raw message; use (?i) for case-insensitivity.
 	for _, re := range e.patterns {
-		if re.MatchString(message) {
+		if re.MatchString(m.Text) {
 			return e.block(rulePattern, "pattern "+re.String())
 		}
 	}
 
 	for _, h := range e.heuristics {
-		if h.blocks(message) {
+		text := m.Text
+		if h.prose {
+			text = m.Prose
+		}
+		if h.blocks(text) {
 			return e.block(h.rule, "")
 		}
 	}
 
 	if len(e.wordSets) > 0 {
-		toks := tokenize(message)
+		toks := tokenize(m.Text)
 		for _, ws := range e.wordSets {
 			if ws.matches(toks) {
 				return e.block(ws.rule, "")

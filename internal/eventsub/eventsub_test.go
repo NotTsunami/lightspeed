@@ -97,8 +97,38 @@ func TestDispatchParsesChatMessage(t *testing.T) {
 		t.Fatalf("unexpected chat event: %+v", got)
 	}
 
+	if got.Prose != "!points" {
+		t.Fatalf("a message with no fragments should be all prose, got %q", got.Prose)
+	}
+
 	c.dispatch("channel.chat.message", json.RawMessage(`{"event": {"chatter_user_id": "7", "source_broadcaster_user_id": null}}`))
 	if got.SourceBroadcasterID != "" {
 		t.Fatalf("null source should be empty, got %q", got.SourceBroadcasterID)
+	}
+}
+
+// TestProseLeavesOutEmotes: emotes, cheermotes and mentions are part of the
+// message but not of its prose.
+func TestProseLeavesOutEmotes(t *testing.T) {
+	var got Event
+	c := New("", nil, nil, func(ev Event) { got = ev })
+	c.dispatch("channel.chat.message", json.RawMessage(`{"event": {"chatter_user_id": "7", "message": {
+		"text": "LUL nice one @SOMEBODY Cheer100 PogChamp",
+		"fragments": [
+			{"type": "emote", "text": "LUL"}, {"type": "text", "text": " nice one "},
+			{"type": "mention", "text": "@SOMEBODY"}, {"type": "text", "text": " "},
+			{"type": "cheermote", "text": "Cheer100"}, {"type": "text", "text": " "},
+			{"type": "emote", "text": "PogChamp"}]}}}`))
+	if got.Message != "LUL nice one @SOMEBODY Cheer100 PogChamp" {
+		t.Fatalf("message = %q", got.Message)
+	}
+	if got.Prose != " nice one   " {
+		t.Fatalf("prose = %q, want only the text fragments", got.Prose)
+	}
+
+	c.dispatch("channel.chat.message", json.RawMessage(`{"event": {"chatter_user_id": "7", "message": {
+		"text": "LUL LUL", "fragments": [{"type": "emote", "text": "LUL"}, {"type": "text", "text": " "}, {"type": "emote", "text": "LUL"}]}}}`))
+	if got.Prose != " " {
+		t.Fatalf("an all-emote message has prose %q, want none", got.Prose)
 	}
 }

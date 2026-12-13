@@ -17,7 +17,9 @@ type Message struct {
 	ID      string
 	RoomID  string // the channel's user ID
 	Message string
-	User    User
+	// Prose is Message without its emotes, cheermotes and mentions.
+	Prose string
+	User  User
 	// SourceRoomID is set for messages from another shared-chat channel.
 	SourceRoomID string
 }
@@ -50,6 +52,7 @@ func (b *Bot) handleChat(ev eventsub.Event) {
 		ID:      ev.MessageID,
 		RoomID:  room,
 		Message: ev.Message,
+		Prose:   ev.Prose,
 		User: User{
 			ID:          ev.UserID,
 			Name:        ev.UserLogin,

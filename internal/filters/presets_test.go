@@ -33,16 +33,16 @@ func TestProfanityPreset(t *testing.T) {
 	e := presetEngine("profanity")
 	blocked := []string{"what the fuck", "f u c k you", "sh1t", "you BITCH", "fucking hell", "bullshit!", "motherfucker", "pricks", "assholes"}
 	for _, m := range blocked {
-		if !e.Check(m).Blocked {
+		if !e.check(m).Blocked {
 			t.Errorf("expected %q to be blocked", m)
 		}
 	}
 	for _, m := range []string{"hello there", "good game everyone", "nice play", "shiitake mushrooms", "a Shiite scholar", "prickly pear"} {
-		if e.Check(m).Blocked {
+		if e.check(m).Blocked {
 			t.Errorf("expected %q to be allowed", m)
 		}
 	}
-	if got := e.Check("fuck").Reason; got != "profanity" {
+	if got := e.check("fuck").Reason; got != "profanity" {
 		t.Errorf("reason = %q, want %q", got, "profanity")
 	}
 }
@@ -65,7 +65,7 @@ func TestVerdictSaysWhatButNotHow(t *testing.T) {
 		"zzzzzzzzzzzzzzzzzzzzzzzzzzzzz": ruleRepeats,
 		"go to example.com now":         ruleLinks,
 	} {
-		res := e.Check(msg)
+		res := e.check(msg)
 		if !res.Blocked || res.Reason != want.reason || res.Warning != want.warning {
 			t.Errorf("%q: blocked %v, reason %q, warning %q; want %+v", msg, res.Blocked, res.Reason, res.Warning, want)
 		}
@@ -76,17 +76,17 @@ func TestVerdictSaysWhatButNotHow(t *testing.T) {
 		}
 	}
 	// The log still gets the pattern.
-	if d := e.Check("buy followers").Detail; !strings.Contains(d, "followers") {
+	if d := e.check("buy followers").Detail; !strings.Contains(d, "followers") {
 		t.Errorf("detail = %q, want the pattern for the log", d)
 	}
 }
 
 func TestAsciiSpamPreset(t *testing.T) {
 	e := presetEngine("ascii_spam")
-	if !e.Check("¯\\_(ツ)_/¯ !!!@@@###$$$").Blocked {
+	if !e.check("¯\\_(ツ)_/¯ !!!@@@###$$$").Blocked {
 		t.Error("expected symbol wall to be blocked")
 	}
-	if !e.Check("<><><><><><><>").Blocked {
+	if !e.check("<><><><><><><>").Blocked {
 		t.Error("expected ascii art to be blocked")
 	}
 	// Art drawn with non-ASCII characters, and with no run long enough for
@@ -98,7 +98,7 @@ func TestAsciiSpamPreset(t *testing.T) {
 		"╔═══╗ ║ ■ ║ ╚═══╝",
 	}
 	for _, m := range art {
-		if !e.Check(m).Blocked {
+		if !e.check(m).Blocked {
 			t.Errorf("expected %q to be blocked", m)
 		}
 	}
@@ -109,7 +109,7 @@ func TestAsciiSpamPreset(t *testing.T) {
 		"это просто сообщение",
 	}
 	for _, m := range allowed {
-		if e.Check(m).Blocked {
+		if e.check(m).Blocked {
 			t.Errorf("expected %q to be allowed", m)
 		}
 	}
@@ -117,29 +117,54 @@ func TestAsciiSpamPreset(t *testing.T) {
 
 func TestCapsSpamPreset(t *testing.T) {
 	e := presetEngine("caps_spam")
-	if !e.Check("STOP YELLING AT ME").Blocked {
+	if !e.check("STOP YELLING AT ME").Blocked {
 		t.Error("expected all-caps to be blocked")
 	}
 	for _, m := range []string{"GG", "LOL that was great", "Hello There Friend", "LUL LUL LUL LUL", "KEKW KEKW KEKW", "OMEGALUL OMEGALUL OMEGALUL"} {
-		if e.Check(m).Blocked {
+		if e.check(m).Blocked {
 			t.Errorf("expected %q to be allowed", m)
 		}
 	}
 }
 
+// TestEmotesAreNotShouting: Twitch's emotes, cheermotes and mentions are left
+// out of what the caps and symbol filters judge, so a line of capital-letter
+// emotes or a wall of emoticon emotes passes while real shouting doesn't.
+func TestEmotesAreNotShouting(t *testing.T) {
+	e := presetEngine("caps_spam", "ascii_spam")
+	for _, m := range []Message{
+		{Text: "LUL NotLikeThis SMOrc BOP TPFufun", Prose: "    "},
+		{Text: "gg @XX_KILLER_XX Cheer100 LUL", Prose: "gg   "},
+		{Text: ":) :( :D ;) :P :O", Prose: "     "}, // emoticons are emotes too
+	} {
+		if res := e.Check(m); res.Blocked {
+			t.Errorf("%q blocked for %s", m.Text, res.Reason)
+		}
+	}
+	shouting := Message{Text: "LUL WHY IS EVERYONE SO QUIET TODAY", Prose: " WHY IS EVERYONE SO QUIET TODAY"}
+	if !e.Check(shouting).Blocked {
+		t.Errorf("%q should still be blocked: the prose is all caps", shouting.Text)
+	}
+	// The other filters read the whole message, emotes included.
+	link := New(config.FiltersConfig{Enabled: true, ProfanityAction: "delete", Presets: []string{"link_spam"}, BlockedWords: []string{"kappa"}})
+	if !link.Check(Message{Text: "Kappa", Prose: ""}).Blocked {
+		t.Error("a blocked word that is also an emote should still be blocked")
+	}
+}
+
 func TestRepeatedCharsPreset(t *testing.T) {
 	e := presetEngine("repeated_chars")
-	if !e.Check("n" + strings.Repeat("o", maxCharRun) + " way").Blocked {
+	if !e.check("n" + strings.Repeat("o", maxCharRun) + " way").Blocked {
 		t.Error("expected long letter run to be blocked")
 	}
-	if !e.Check(strings.Repeat("!", maxCharRun)).Blocked {
+	if !e.check(strings.Repeat("!", maxCharRun)).Blocked {
 		t.Error("expected long symbol run to be blocked")
 	}
-	if !e.Check(strings.Repeat("▀", maxCharRun)).Blocked {
+	if !e.check(strings.Repeat("▀", maxCharRun)).Blocked {
 		t.Error("expected long non-ASCII run to be blocked")
 	}
 	for _, m := range []string{"noooo way", "hello", "aaa", "n" + strings.Repeat("o", maxCharRun-1) + " way"} {
-		if e.Check(m).Blocked {
+		if e.check(m).Blocked {
 			t.Errorf("expected %q to be allowed", m)
 		}
 	}
@@ -149,12 +174,12 @@ func TestLinkSpamPreset(t *testing.T) {
 	e := presetEngine("link_spam")
 	blocked := []string{"check https://evil.example/x", "visit www.scam.tv now", "go to free-robux.xyz", "x.com", "sub.domain.co", "discord.gg/abc", "Twitch.TV/someone"}
 	for _, m := range blocked {
-		if !e.Check(m).Blocked {
+		if !e.check(m).Blocked {
 			t.Errorf("expected %q to be blocked", m)
 		}
 	}
 	for _, m := range []string{"hello world", "i went to the store", "ggwp", "lol...gg", "wait..me too", "that was close...live and learn", "v2.0.dev build", "...gg"} {
-		if e.Check(m).Blocked {
+		if e.check(m).Blocked {
 			t.Errorf("expected %q to be allowed", m)
 		}
 	}
@@ -163,7 +188,7 @@ func TestLinkSpamPreset(t *testing.T) {
 // Presets must do nothing when the engine as a whole is disabled.
 func TestPresetsDisabledEngine(t *testing.T) {
 	e := New(config.FiltersConfig{Enabled: false, ProfanityAction: "delete", Presets: []string{"profanity", "link_spam"}})
-	if e.Check("fuck this https://x.com").Blocked {
+	if e.check("fuck this https://x.com").Blocked {
 		t.Error("disabled engine must not block")
 	}
 }
@@ -171,12 +196,12 @@ func TestPresetsDisabledEngine(t *testing.T) {
 func TestProfanityNoCrossWordFalsePositives(t *testing.T) {
 	e := New(config.FiltersConfig{Enabled: true, ProfanityAction: "delete", Presets: []string{"profanity"}})
 	for _, m := range []string{"this hit hard", "I was hit by lag", "bash it", "class hole", "up rick", "this lutefisk"} {
-		if e.Check(m).Blocked {
+		if e.check(m).Blocked {
 			t.Errorf("false positive on %q", m)
 		}
 	}
 	for _, m := range []string{"f.u.c.k", "f . u . c . k", "s h i i i t", "FUUUCK"} {
-		if !e.Check(m).Blocked {
+		if !e.check(m).Blocked {
 			t.Errorf("evasion %q not caught", m)
 		}
 	}
@@ -184,10 +209,10 @@ func TestProfanityNoCrossWordFalsePositives(t *testing.T) {
 
 func TestBlockedPhraseSpansWords(t *testing.T) {
 	e := New(config.FiltersConfig{Enabled: true, ProfanityAction: "delete", BlockedWords: []string{"free robux"}})
-	if !e.Check("get FREE   robux now").Blocked {
+	if !e.check("get FREE   robux now").Blocked {
 		t.Error("multi-word blocked phrase not matched")
 	}
-	if e.Check("robux are not free").Blocked {
+	if e.check("robux are not free").Blocked {
 		t.Error("phrase matched out of order")
 	}
 }
@@ -195,6 +220,6 @@ func TestBlockedPhraseSpansWords(t *testing.T) {
 func BenchmarkCheckProfanity(b *testing.B) {
 	e := New(config.FiltersConfig{Enabled: true, ProfanityAction: "delete", Presets: []string{"profanity", "caps_spam", "link_spam"}})
 	for b.Loop() {
-		e.Check("that was a really good play, gg everyone! see you next stream")
+		e.check("that was a really good play, gg everyone! see you next stream")
 	}
 }

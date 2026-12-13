@@ -43,7 +43,11 @@ type Event struct {
 	UserLogin string
 	UserName  string
 
-	Message string // chat text (channel.chat.message)
+	// Chat text (channel.chat.message). Prose is the same text without its
+	// emotes, cheermotes and mentions, for filters that judge how a message is
+	// written rather than what it says.
+	Message string
+	Prose   string
 
 	// Chat notices (channel.chat.notification): the User fields are the chatter
 	// the notice is about, empty when Anonymous.
@@ -461,7 +465,11 @@ type eventEnvelope struct {
 		UserName  string `json:"user_name"`
 
 		Message struct {
-			Text string `json:"text"`
+			Text      string `json:"text"`
+			Fragments []struct {
+				Type string `json:"type"` // text, emote, cheermote or mention
+				Text string `json:"text"`
+			} `json:"fragments"`
 		} `json:"message"`
 
 		FromBroadcasterUserLogin string `json:"from_broadcaster_user_login"`
@@ -529,6 +537,17 @@ func (c *Client) dispatch(subType string, payload json.RawMessage) {
 	}
 	if e.ChatterUserID != "" {
 		ev.UserID, ev.UserLogin, ev.UserName = e.ChatterUserID, e.ChatterUserLogin, e.ChatterUserName
+	}
+	// A message Twitch sent without fragments is all prose.
+	ev.Prose = ev.Message
+	if len(e.Message.Fragments) > 0 {
+		var prose strings.Builder
+		for _, f := range e.Message.Fragments {
+			if f.Type == "text" {
+				prose.WriteString(f.Text)
+			}
+		}
+		ev.Prose = prose.String()
 	}
 	if e.SourceBroadcasterUserID != nil {
 		ev.SourceBroadcasterID = *e.SourceBroadcasterUserID

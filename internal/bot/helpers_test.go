@@ -209,7 +209,7 @@ func newStoppableBot(t *testing.T, bot Account, mutate func(*config.Config)) (*B
 func chatEvent(userID, login, text string, badges map[string]int) eventsub.Event {
 	return eventsub.Event{
 		Type: "channel.chat.message", BroadcasterID: testChannelID, MessageID: "m-" + text,
-		UserID: userID, UserLogin: login, UserName: login, Message: text, Badges: badges,
+		UserID: userID, UserLogin: login, UserName: login, Message: text, Prose: text, Badges: badges,
 	}
 }
 

@@ -12,10 +12,18 @@ var presetBuilders = map[string]func(*Engine){
 	"profanity": func(e *Engine) {
 		e.wordSets = append(e.wordSets, newWordSet(ruleProfanity, profanityWords))
 	},
-	"ascii_spam":     func(e *Engine) { e.heuristics = append(e.heuristics, heuristic{ruleSymbols, asciiSpam}) },
-	"caps_spam":      func(e *Engine) { e.heuristics = append(e.heuristics, heuristic{ruleCaps, capsSpam}) },
-	"repeated_chars": func(e *Engine) { e.heuristics = append(e.heuristics, heuristic{ruleRepeats, repeatedChars}) },
-	"link_spam":      func(e *Engine) { e.heuristics = append(e.heuristics, heuristic{ruleLinks, linkSpam}) },
+	"ascii_spam": func(e *Engine) {
+		e.heuristics = append(e.heuristics, heuristic{rule: ruleSymbols, blocks: asciiSpam, prose: true})
+	},
+	"caps_spam": func(e *Engine) {
+		e.heuristics = append(e.heuristics, heuristic{rule: ruleCaps, blocks: capsSpam, prose: true})
+	},
+	"repeated_chars": func(e *Engine) {
+		e.heuristics = append(e.heuristics, heuristic{rule: ruleRepeats, blocks: repeatedChars})
+	},
+	"link_spam": func(e *Engine) {
+		e.heuristics = append(e.heuristics, heuristic{rule: ruleLinks, blocks: linkSpam})
+	},
 }
 
 // profanityWords is the profanity preset. Most entries are open at both ends
@@ -66,9 +74,10 @@ func asciiSpam(raw string) bool {
 // capsSpamMinLetters exempts short exclamations like "LOL".
 const capsSpamMinLetters = 10
 
-// capsSpam blocks messages whose letters are at least 70% uppercase. A
-// repeated word counts once, so a row of one emote ("LUL LUL LUL LUL") is not
-// shouting.
+// capsSpam blocks messages whose letters are at least 70% uppercase. It reads
+// the prose, which leaves out Twitch's own emotes. Third-party emotes (7TV,
+// BTTV, FFZ) are plain text to Twitch, so a repeated word counts once: a row
+// of one of them ("KEKW KEKW KEKW KEKW") is not shouting.
 func capsSpam(raw string) bool {
 	var letters, upper int
 	words := strings.Fields(raw)
