@@ -112,10 +112,6 @@ func run() error {
 		}
 	}()
 
-	flushStop := make(chan struct{})
-	go st.RunFlusher(2*time.Second, flushStop)
-	defer close(flushStop)
-
 	hx := helix.New(cfg.Auth.ClientID, tok.AccessToken, &http.Client{Timeout: 15 * time.Second})
 	broadcasterID, err := channelID(ctx, hx, cfg.Twitch.Channel, botUser)
 	if err != nil {

@@ -51,6 +51,11 @@ type Store struct {
 	// flushMu serializes flushes, so two can't commit out of order and leave an
 	// older balance on disk.
 	flushMu sync.Mutex
+
+	// The background flusher: Close closes stop and waits for stopped.
+	stop     chan struct{}
+	stopOnce sync.Once
+	stopped  chan struct{}
 }
 
 // cached is a user in memory, with its last use for trimming.
@@ -132,7 +137,8 @@ func migrate(db *sql.DB) error {
 	return nil
 }
 
-// Open initializes the database (WAL mode) and creates or upgrades the schema.
+// Open initializes the database (WAL mode), creates or upgrades the schema, and
+// starts saving changes in the background. Close the Store to stop.
 func Open(path string) (*Store, error) {
 	// The path is part of a URI: escape what would end it or start an escape.
 	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)",
@@ -149,15 +155,22 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 
-	return &Store{
-		db:    db,
-		cache: make(map[string]*cached),
-		dirty: make(map[string]struct{}),
-	}, nil
+	s := &Store{
+		db:      db,
+		cache:   make(map[string]*cached),
+		dirty:   make(map[string]struct{}),
+		stop:    make(chan struct{}),
+		stopped: make(chan struct{}),
+	}
+	go s.runFlusher()
+	return s, nil
 }
 
-// Close flushes pending writes and closes the database.
+// Close stops the background flusher, saves what is pending and closes the
+// database.
 func (s *Store) Close() error {
+	s.stopOnce.Do(func() { close(s.stop) })
+	<-s.stopped
 	if err := s.Flush(); err != nil {
 		return err
 	}
@@ -639,17 +652,22 @@ func (s *Store) write(users []User) (err error) {
 	return nil
 }
 
-// RunFlusher flushes every interval and trims the cache every minute until
-// stop is closed.
-func (s *Store) RunFlusher(interval time.Duration, stop <-chan struct{}) {
-	t := time.NewTicker(interval)
+// flushInterval is how often changes are saved. A crash loses at most this
+// much.
+const flushInterval = 2 * time.Second
+
+// runFlusher flushes every flushInterval and trims the cache every minute
+// until Close.
+func (s *Store) runFlusher() {
+	defer close(s.stopped)
+	t := time.NewTicker(flushInterval)
 	defer t.Stop()
 	trim := time.NewTicker(time.Minute)
 	defer trim.Stop()
 	failing := false
 	for {
 		select {
-		case <-stop:
+		case <-s.stop:
 			return
 		case now := <-trim.C:
 			if n := s.Trim(now, cacheIdleTTL, cacheMaxEntries); n > 0 {
