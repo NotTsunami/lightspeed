@@ -81,6 +81,13 @@ func (b *Bot) cmdDuel(m Message, args []string) {
 			accept = 60 * time.Second
 		}
 		b.duelMu.Lock()
+		// Someone else's open challenge stands until the target answers it or it
+		// expires; replacing it would let a third chatter cancel a duel.
+		if open, ok := b.duels[target.ID]; ok && open.challengerID != m.User.ID && time.Now().Before(open.expires) {
+			b.duelMu.Unlock()
+			b.reply(m, fmt.Sprintf("@%s already has a duel to answer. Try again in a moment.", target.Login))
+			return
+		}
 		b.duels[target.ID] = &pendingDuel{
 			challengerID:    m.User.ID,
 			challengerLogin: m.User.Name,
