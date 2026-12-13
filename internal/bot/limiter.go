@@ -3,6 +3,7 @@ package bot
 import (
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // limiter bounds background work started from chat: at most `running` jobs at
@@ -14,7 +15,13 @@ type limiter struct {
 	admitted atomic.Int32
 	max      int32
 	wg       *sync.WaitGroup
+	// lastDropLog is when dropped work was last logged, in Unix nanoseconds.
+	lastDropLog atomic.Int64
 }
+
+// dropLogInterval spaces the warnings about dropped work, so a flood of chat
+// doesn't become a flood of log lines.
+const dropLogInterval = 30 * time.Second
 
 func newLimiter(name string, running, max int, wg *sync.WaitGroup) *limiter {
 	return &limiter{name: name, slots: make(chan struct{}, running), max: int32(max), wg: wg}
@@ -24,7 +31,10 @@ func newLimiter(name string, running, max int, wg *sync.WaitGroup) *limiter {
 func (l *limiter) Go(what string, fn func()) bool {
 	if l.admitted.Add(1) > l.max {
 		l.admitted.Add(-1)
-		log().Debugw("busy; dropped background work", "queue", l.name, "what", what)
+		now := time.Now().UnixNano()
+		if last := l.lastDropLog.Load(); now-last >= int64(dropLogInterval) && l.lastDropLog.CompareAndSwap(last, now) {
+			log().Warnw("too much background work queued; dropping the excess", "queue", l.name, "what", what)
+		}
 		return false
 	}
 	l.wg.Go(func() {

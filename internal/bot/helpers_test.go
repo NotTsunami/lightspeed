@@ -31,6 +31,8 @@ type fakeTwitch struct {
 	ids         map[string]string        // login -> user ID; when set, no other login exists
 	chatters    []helix.User
 	chattersErr error
+	// hold, when set, blocks moderation calls until it is closed.
+	hold chan struct{}
 }
 
 type timeoutCall struct {
@@ -47,6 +49,9 @@ func (f *fakeTwitch) SendChatMessage(_ context.Context, text string) error {
 }
 
 func (f *fakeTwitch) DeleteMessage(_ context.Context, messageID string) error {
+	if f.hold != nil {
+		<-f.hold
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deleted = append(f.deleted, messageID)

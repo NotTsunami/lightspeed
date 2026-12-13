@@ -74,6 +74,9 @@ type Bot struct {
 	duelCD   *cooldowns // per challenger
 	customCD *cooldowns // per custom command
 	warnCD   *cooldowns // per user, filter warnings
+	// timedOut is per user: a timeout already sent covers the messages they
+	// got in before it landed.
+	timedOut *cooldowns
 
 	// ownSent holds the lines the bot sent lately, by text. It is set only when
 	// the bot runs on the channel owner's account: chat events from that account
@@ -90,10 +93,12 @@ type Bot struct {
 	followWindow time.Time
 	followAlerts int
 
-	// Bounded background work, so chat spam can't pile it up. jobs counts what
-	// is still running, for Run to wait on.
+	// Bounded background work, so chat spam can't pile it up. Moderation has
+	// its own queue: a spam wave must not be starved by commands, nor starve
+	// them. jobs counts what is still running, for Run to wait on.
 	dbJobs  *limiter
 	apiJobs *limiter
+	modJobs *limiter
 	jobs    sync.WaitGroup
 
 	lbMu   sync.Mutex
@@ -120,11 +125,13 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, tw Twitch, br
 		duelCD:        newCooldowns(),
 		customCD:      newCooldowns(),
 		warnCD:        newCooldowns(),
+		timedOut:      newCooldowns(),
 		duels:         make(map[string]*pendingDuel),
 		followChecked: make(map[string]followCheck),
 	}
 	b.dbJobs = newLimiter("database", 4, 64, &b.jobs)
 	b.apiJobs = newLimiter("helix", 8, 128, &b.jobs)
+	b.modJobs = newLimiter("moderation", 4, 256, &b.jobs)
 	if bot.ID == broadcasterID {
 		b.ownSent = newCooldowns()
 		b.elevated.Store(true)
@@ -268,6 +275,11 @@ const minCommandInterval = time.Second
 // command throttle, so without it one spammer could use up the send budget.
 const warnInterval = 30 * time.Second
 
+// timeoutInterval is how long one timeout stands in for the next: a chatter's
+// messages keep arriving for a moment after they are timed out, and each
+// would otherwise cost another Helix call.
+const timeoutInterval = 10 * time.Second
+
 func (b *Bot) applyModeration(m Message, res filters.Result) {
 	log().Infow("filter blocked message", "user", m.User.Name, "reason", res.Reason, "action", res.Action)
 	switch res.Action {
@@ -277,6 +289,9 @@ func (b *Bot) applyModeration(m Message, res filters.Result) {
 		}
 	// Helix calls run async: messages are handled one at a time.
 	case filters.ActionTimeout:
+		if !b.timedOut.try(m.User.ID, timeoutInterval, time.Now()) {
+			return
+		}
 		b.moderate("timeout", m.User.Name, func(ctx context.Context) error {
 			return b.tw.Timeout(ctx, m.User.ID, res.TimeoutSeconds, res.Reason)
 		})
@@ -287,10 +302,11 @@ func (b *Bot) applyModeration(m Message, res filters.Result) {
 	}
 }
 
-// moderate runs a moderation call in the background and logs a failure,
-// usually a 403 because the bot isn't a moderator.
+// moderate runs a moderation call in the background, within the moderation
+// queue's bounds, and logs a failure, usually a 403 because the bot isn't a
+// moderator.
 func (b *Bot) moderate(action, user string, call func(context.Context) error) {
-	b.jobs.Go(func() {
+	b.modJobs.Go(action, func() {
 		ctx, cancel := context.WithTimeout(b.ctx, apiTimeout)
 		defer cancel()
 		if err := call(ctx); err != nil && b.ctx.Err() == nil {
@@ -555,6 +571,7 @@ func (b *Bot) sweep(now time.Time) {
 	}
 	b.lastCmd.sweep(now, fixedWindow(minCommandInterval))
 	b.warnCD.sweep(now, fixedWindow(warnInterval))
+	b.timedOut.sweep(now, fixedWindow(timeoutInterval))
 	b.gambleCD.sweep(now, fixedWindow(seconds(b.cfg.Gamble.CooldownSeconds)))
 	b.duelCD.sweep(now, fixedWindow(seconds(b.cfg.Duel.CooldownSeconds)))
 	b.customCD.sweep(now, func(name string) time.Duration {
