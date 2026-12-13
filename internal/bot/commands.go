@@ -158,7 +158,7 @@ func (b *Bot) cmdGive(m Message, args []string) {
 
 		target, ok := b.store.GetByLogin(targetLogin)
 		if !ok {
-			b.reply(m, "I don't know @"+targetLogin+" yet. They need to chat first.")
+			b.replyUnknown(m, targetLogin)
 			return
 		}
 
@@ -206,7 +206,7 @@ func (b *Bot) cmdAddPoints(m Message, args []string) {
 	b.dbJobs.Go("addpoints", func() {
 		u, ok := b.store.GetByLogin(target)
 		if !ok {
-			b.reply(m, "I don't know @"+target+" yet. They need to chat first.")
+			b.replyUnknown(m, target)
 			return
 		}
 		newBal, ok := b.store.AddPoints(u.ID, u.Login, amount)

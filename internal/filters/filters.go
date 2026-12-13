@@ -133,7 +133,7 @@ type Engine struct {
 	heuristics     []heuristic
 }
 
-// New builds an Engine from config.
+// New builds an Engine from a validated config.
 func New(cfg config.FiltersConfig) *Engine {
 	e := &Engine{
 		enabled:        cfg.Enabled,
@@ -143,16 +143,13 @@ func New(cfg config.FiltersConfig) *Engine {
 	if user := newWordSet(ruleWord, cfg.BlockedWords); len(user.entries) > 0 {
 		e.wordSets = append(e.wordSets, user)
 	}
-	// Validation rejects bad patterns; skipping only matters in tests.
+	// Config validation has already compiled every pattern and checked every
+	// preset name.
 	for _, p := range cfg.BlockedPatterns {
-		if re, err := regexp.Compile(p); err == nil {
-			e.patterns = append(e.patterns, re)
-		}
+		e.patterns = append(e.patterns, regexp.MustCompile(p))
 	}
 	for _, name := range cfg.Presets {
-		if apply := presetBuilders[name]; apply != nil {
-			apply(e)
-		}
+		presetBuilders[name](e)
 	}
 	return e
 }

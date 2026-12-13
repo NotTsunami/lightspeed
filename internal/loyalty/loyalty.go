@@ -5,7 +5,6 @@ package loyalty
 import (
 	"context"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -43,16 +42,12 @@ func (m *Manager) Earning() bool {
 }
 
 // New constructs a Manager. exclude adds logins that never earn or receive
-// points, such as the bot's own account.
+// points, such as the bot's own account. Logins here and in the config are as
+// Twitch gives them: lowercase, which config.Normalize has seen to.
 func New(st *store.Store, cfg config.LoyaltyConfig, exclude ...string) *Manager {
-	blocked := make(map[string]struct{}, len(cfg.BlockedUsers)+len(DefaultBlockedBots)+len(exclude))
-	for _, login := range DefaultBlockedBots {
+	blocked := make(map[string]struct{})
+	for _, login := range slices.Concat(DefaultBlockedBots, cfg.BlockedUsers, exclude) {
 		blocked[login] = struct{}{}
-	}
-	for _, login := range slices.Concat(cfg.BlockedUsers, exclude) {
-		if login = strings.ToLower(strings.TrimSpace(login)); login != "" {
-			blocked[login] = struct{}{}
-		}
 	}
 	return &Manager{
 		cfg:     cfg,
@@ -62,10 +57,8 @@ func New(st *store.Store, cfg config.LoyaltyConfig, exclude ...string) *Manager 
 	}
 }
 
-// Blocked reports whether a login may not earn or receive points. Matching
-// ignores case and a leading @.
+// Blocked reports whether a login may not earn points or be granted them.
 func (m *Manager) Blocked(login string) bool {
-	login = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(login), "@")))
 	_, ok := m.blocked[login]
 	return ok
 }

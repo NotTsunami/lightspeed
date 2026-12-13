@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/NotTsunami/lightspeed/internal/eventsub"
 	"github.com/NotTsunami/lightspeed/internal/store"
@@ -44,13 +43,9 @@ func (b *Bot) handleChat(ev eventsub.Event) {
 	if ev.UserID == "" || (ev.UserID == b.botID && b.isOwnMessage(ev.Message)) {
 		return
 	}
-	room := ev.BroadcasterID
-	if room == "" {
-		room = b.broadcasterID
-	}
 	b.safeOnMessage(Message{
 		ID:      ev.MessageID,
-		RoomID:  room,
+		RoomID:  ev.BroadcasterID,
 		Message: ev.Message,
 		Prose:   ev.Prose,
 		User: User{
@@ -174,7 +169,7 @@ func (b *Bot) cmdStats(m Message, args []string) {
 	b.dbJobs.Go("stats", func() {
 		u, ok := b.store.GetByLogin(target)
 		if !ok {
-			b.reply(m, "I don't know @"+target+" yet. They need to chat first.")
+			b.replyUnknown(m, target)
 			return
 		}
 		if u.Gamble.Bets == 0 {
@@ -212,31 +207,34 @@ func (b *Bot) cmdWatchtime(m Message, args []string) {
 			b.reply(m, "you haven't been credited any watch time yet.")
 			return
 		}
-		b.reply(m, "you've watched for "+formatDuration(seconds64(secs))+".")
+		b.reply(m, "you've watched for "+formatDuration(seconds(secs))+".")
 		return
 	}
 	// GetByLogin hits SQLite, so this runs off the chat pipeline.
 	b.dbJobs.Go("watchtime", func() {
 		u, ok := b.store.GetByLogin(target)
 		if !ok {
-			b.reply(m, "I don't know @"+target+" yet. They need to chat first.")
+			b.replyUnknown(m, target)
 			return
 		}
 		if u.WatchSeconds <= 0 {
 			b.reply(m, deping(u.Login)+" hasn't been credited any watch time yet.")
 			return
 		}
-		b.reply(m, deping(u.Login)+" has watched for "+formatDuration(seconds64(u.WatchSeconds))+".")
+		b.reply(m, deping(u.Login)+" has watched for "+formatDuration(seconds(u.WatchSeconds))+".")
 	})
 }
 
-func seconds64(n int64) time.Duration { return time.Duration(n) * time.Second }
+// replyUnknown answers a command naming a viewer the bot has no record of.
+func (b *Bot) replyUnknown(m Message, login string) {
+	b.reply(m, "I don't know @"+login+" yet. They need to chat first.")
+}
 
 // formatGambleStats renders a gamble record with at least one bet as one chat
 // line.
 func formatGambleStats(st store.GambleStats, currency string) string {
 	parts := []string{
-		fmt.Sprintf("🎲 %s %s", commafy(st.Bets), pluralWord(st.Bets, "bet")),
+		"🎲 " + plural(st.Bets, "bet"),
 		fmt.Sprintf("%sW–%sL (%d%%)", commafy(st.Wins), commafy(st.Bets-st.Wins), st.Wins*100/st.Bets),
 		fmt.Sprintf("net %s %s", signed(st.Net), currency),
 	}
@@ -253,13 +251,6 @@ func formatGambleStats(st store.GambleStats, currency string) string {
 		parts = append(parts, fmt.Sprintf("🥶 %d-loss streak", -st.Streak))
 	}
 	return strings.Join(parts, " · ")
-}
-
-func pluralWord(n int64, word string) string {
-	if n == 1 {
-		return word
-	}
-	return word + "s"
 }
 
 // signed formats n with an explicit sign and thousands separators.

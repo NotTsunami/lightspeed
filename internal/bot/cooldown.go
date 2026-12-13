@@ -5,8 +5,9 @@ import (
 	"time"
 )
 
-// cooldowns records when each key (a user ID or command name) last acted. It
-// backs every rate limit in the bot.
+// cooldowns records when each key (a user ID, login or command name) last
+// acted, for the per-key waits: command spacing, game cooldowns, warnings,
+// permits.
 type cooldowns struct {
 	mu   sync.Mutex
 	last map[string]time.Time
@@ -66,7 +67,7 @@ func fixedWindow(w time.Duration) func(string) time.Duration {
 	return func(string) time.Duration { return w }
 }
 
-func seconds(n int) time.Duration { return time.Duration(n) * time.Second }
+func seconds[N int | int64](n N) time.Duration { return time.Duration(n) * time.Second }
 
 // waitSeconds rounds a remaining cooldown up to whole seconds.
 func waitSeconds(d time.Duration) int {

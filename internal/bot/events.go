@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"cmp"
 	"context"
 	"strconv"
 	"strings"
@@ -35,7 +36,7 @@ func (b *Bot) HandleEvent(ev eventsub.Event) {
 	case "channel.raid":
 		log().Infow("incoming raid", "from", ev.FromBroadcasterLogin, "viewers", ev.Viewers)
 		b.announce(b.cfg.Events.RaidMessage,
-			"{user}", raidName(ev),
+			"{user}", cmp.Or(ev.FromBroadcasterName, ev.FromBroadcasterLogin, "someone"),
 			"{viewers}", strconv.Itoa(ev.Viewers))
 		b.raidShoutout(ev)
 	}
@@ -114,13 +115,7 @@ func (b *Bot) announce(tmpl string, pairs ...string) {
 
 // eventName returns the subject's display name, login, or "someone".
 func eventName(ev eventsub.Event) string {
-	if ev.UserName != "" {
-		return ev.UserName
-	}
-	if ev.UserLogin != "" {
-		return ev.UserLogin
-	}
-	return "someone"
+	return cmp.Or(ev.UserName, ev.UserLogin, "someone")
 }
 
 // gifterName names the gifter, or says it was anonymous.
@@ -129,16 +124,6 @@ func gifterName(ev eventsub.Event) string {
 		return "an anonymous gifter"
 	}
 	return eventName(ev)
-}
-
-func raidName(ev eventsub.Event) string {
-	if ev.FromBroadcasterName != "" {
-		return ev.FromBroadcasterName
-	}
-	if ev.FromBroadcasterLogin != "" {
-		return ev.FromBroadcasterLogin
-	}
-	return "someone"
 }
 
 // followCheck is the last follow lookup for a user, used to rate-limit them.

@@ -68,7 +68,7 @@ func (b *Bot) cmdDuel(m Message, args []string) {
 
 		target, ok := b.store.GetByLogin(targetLogin)
 		if !ok {
-			b.reply(m, "I don't know @"+targetLogin+" yet. They need to chat first.")
+			b.replyUnknown(m, targetLogin)
 			return
 		}
 		if target.Points < amount {

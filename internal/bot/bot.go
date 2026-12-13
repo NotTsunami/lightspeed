@@ -545,11 +545,12 @@ func formatDuration(d time.Duration) string {
 	return strings.Join(parts, ", ")
 }
 
+// plural renders a count with its unit: "1 bet", "1,250 bets".
 func plural(n int64, unit string) string {
 	if n == 1 {
-		return fmt.Sprintf("1 %s", unit)
+		return "1 " + unit
 	}
-	return fmt.Sprintf("%d %ss", n, unit)
+	return commafy(n) + " " + unit + "s"
 }
 
 // runJanitor bounds the per-user maps, which would otherwise grow by one entry

@@ -12,7 +12,6 @@ import (
 
 // Errors returned by ParseWager.
 var (
-	ErrEmpty       = errors.New("no amount given")
 	ErrInvalid     = errors.New("invalid amount")
 	ErrNonPositive = errors.New("amount must be positive")
 )
@@ -22,7 +21,7 @@ var (
 func ParseWager(input string, balance int64) (int64, error) {
 	s := strings.TrimSpace(strings.ToLower(input))
 	if s == "" {
-		return 0, ErrEmpty
+		return 0, ErrInvalid
 	}
 
 	switch s {
@@ -60,7 +59,7 @@ func ParseWager(input string, balance int64) (int64, error) {
 func ParseAmount(input string) (int64, error) {
 	s := strings.TrimSpace(strings.ToLower(input))
 	if s == "" {
-		return 0, ErrEmpty
+		return 0, ErrInvalid
 	}
 	amount, err := parseScaled(s)
 	if err != nil {

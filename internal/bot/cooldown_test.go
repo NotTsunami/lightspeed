@@ -20,8 +20,10 @@ func TestCooldowns(t *testing.T) {
 	if !c.try("u", 10*time.Second, now.Add(10*time.Second)) {
 		t.Fatal("try after the window should pass")
 	}
-	if !c.try("v", 0, now) || !c.try("v", 0, now) {
-		t.Fatal("a zero window never blocks")
+	for range 2 {
+		if !c.try("v", 0, now) {
+			t.Fatal("a zero window never blocks")
+		}
 	}
 	if got := waitSeconds(2*time.Second + time.Millisecond); got != 3 {
 		t.Fatalf("waitSeconds rounds up: got %d, want 3", got)

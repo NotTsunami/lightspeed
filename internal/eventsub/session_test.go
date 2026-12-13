@@ -318,8 +318,10 @@ func TestDedupeExpires(t *testing.T) {
 	if !d.firstSeen("a", now.Add(2*time.Minute)) {
 		t.Fatal("id should be accepted again after the TTL")
 	}
-	if !d.firstSeen("", now) || !d.firstSeen("", now) {
-		t.Fatal("empty ids must always pass")
+	for range 2 {
+		if !d.firstSeen("", now) {
+			t.Fatal("empty ids must always pass")
+		}
 	}
 }
 

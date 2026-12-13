@@ -13,7 +13,7 @@ import (
 // configured users, and case/@-insensitive matching, while leaving an ordinary
 // viewer unblocked.
 func TestBlocked(t *testing.T) {
-	m := New(nil, config.LoyaltyConfig{BlockedUsers: []string{"MyAltAccount"}})
+	m := New(nil, config.LoyaltyConfig{BlockedUsers: []string{"myaltaccount"}})
 
 	cases := []struct {
 		login string
@@ -22,9 +22,7 @@ func TestBlocked(t *testing.T) {
 		{"sery_bot", true},       // default bot
 		{"streamelements", true}, // default bot
 		{"nightbot", true},       // default bot
-		{"Nightbot", true},       // case-insensitive
-		{"@nightbot", true},      // leading @ tolerated
-		{"myaltaccount", true},   // configured, normalized
+		{"myaltaccount", true},   // configured
 		{"viewer123", false},     // ordinary chatter
 	}
 	for _, c := range cases {
@@ -102,8 +100,8 @@ func TestAwardCreditsWatchTime(t *testing.T) {
 // TestExcludedLogins: logins passed to New (the bot's own account) are blocked
 // like the defaults, case-insensitively.
 func TestExcludedLogins(t *testing.T) {
-	m := New(nil, config.LoyaltyConfig{}, "MyBot")
-	if !m.Blocked("mybot") || !m.Blocked("@MYBOT") {
+	m := New(nil, config.LoyaltyConfig{}, "mybot")
+	if !m.Blocked("mybot") {
 		t.Fatal("the excluded bot account should be blocked")
 	}
 	if m.Blocked("viewer") {
