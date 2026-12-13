@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.2.1 (2026-12-13)
+
+### Changed
+
+- A win rate set with `!gamblewinrate` is saved and survives a restart. It
+  stays in force until `gamble.win_chance` is edited, which replaces it:
+  whichever was changed last applies.
+- The database moves to schema version 3 on first start. v1.2.0 will not open
+  it afterwards.
+
 ## v1.2.0 (2026-12-12)
 
 ### Upgrading

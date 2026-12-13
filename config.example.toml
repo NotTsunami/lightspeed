@@ -80,8 +80,8 @@ auto_on_raid = true
 min_raid_viewers = 1
 
 [gamble]
-# 0 to 1. Mods can change it live with `!gamblewinrate 0.45` (or `45%`); this
-# value applies again when the bot restarts.
+# 0 to 1. Mods can change it from chat with `!gamblewinrate 0.45` (or `45%`).
+# That rate is kept across restarts, until you edit this value.
 win_chance = 0.5
 payout_multiplier = 2.0      # a win pays wager * this
 cooldown_seconds = 10

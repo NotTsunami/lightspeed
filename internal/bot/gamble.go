@@ -8,7 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NotTsunami/lightspeed/internal/config"
 	"github.com/NotTsunami/lightspeed/internal/loyalty"
+	"github.com/NotTsunami/lightspeed/internal/store"
 )
 
 func (b *Bot) cmdGamble(m Message, args []string) {
@@ -67,10 +69,31 @@ func (b *Bot) cmdGamble(m Message, args []string) {
 
 func (b *Bot) gambleWinChance() float64 { return math.Float64frombits(b.winChance.Load()) }
 
+// winRateSetting is where the store keeps a win rate set from chat, as two
+// numbers: the rate, and the config's gamble.win_chance when it was set.
+const winRateSetting = "gamble_win_rate"
+
+// loadWinChance returns the win chance to start with. Whichever was changed
+// last applies: the rate a moderator set from chat, unless gamble.win_chance
+// has been edited since, which also discards the chat rate.
+func loadWinChance(cfg *config.Config, st *store.Store) (float64, error) {
+	configured := cfg.Gamble.WinChance
+	saved, ok, err := st.Setting(winRateSetting)
+	if err != nil || !ok {
+		return configured, err
+	}
+	var rate, over float64
+	if _, err := fmt.Sscan(saved, &rate, &over); err == nil && over == configured && rate >= 0 && rate <= 1 {
+		log().Infow("using the gamble win rate set from chat", "rate", rate, "config", configured)
+		return rate, nil
+	}
+	log().Infow("gamble.win_chance changed since the win rate was set from chat; using the config's", "rate", configured)
+	return configured, st.DeleteSetting(winRateSetting)
+}
+
 // cmdGambleWinRate handles the mod-only `!gamblewinrate [rate]`: with no
-// argument it shows the win chance, with one it sets it. The rate is a number
-// from 0 to 1 or a percentage. The change lasts until the bot restarts, when
-// gamble.win_chance applies again.
+// argument it shows the win chance, with one it sets and saves it. The rate is
+// a number from 0 to 1 or a percentage.
 func (b *Bot) cmdGambleWinRate(m Message, args []string) {
 	current := b.gambleWinChance()
 	if len(args) == 0 {
@@ -83,9 +106,16 @@ func (b *Bot) cmdGambleWinRate(m Message, args []string) {
 		b.reply(m, "give a rate from 0 to 1, or a percentage: 0.45 or 45%.")
 		return
 	}
+	// 'g' with -1 writes the shortest text that reads back as the same number.
+	saved := strconv.FormatFloat(rate, 'g', -1, 64) + " " + strconv.FormatFloat(b.cfg.Gamble.WinChance, 'g', -1, 64)
+	if err := b.store.SaveSetting(winRateSetting, saved); err != nil {
+		log().Errorw("could not save the gamble win rate", "err", err)
+		b.reply(m, "I couldn't save that. Try again.")
+		return
+	}
 	b.winChance.Store(math.Float64bits(rate))
 	log().Infow("gamble win rate changed from chat", "by", m.User.Name, "from", current, "to", rate)
-	b.reply(m, fmt.Sprintf("the gamble win rate is now %s, until the bot restarts (it was %s).", formatPercent(rate), formatPercent(current)))
+	b.reply(m, fmt.Sprintf("the gamble win rate is now %s (it was %s).", formatPercent(rate), formatPercent(current)))
 }
 
 // formatPercent renders a rate as a percentage with at most two decimals.

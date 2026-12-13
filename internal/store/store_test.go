@@ -461,6 +461,41 @@ func TestCommandsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSettingsRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok, err := st.Setting("rate"); v != "" || ok || err != nil {
+		t.Fatalf("a setting never set = %q, %v, %v", v, ok, err)
+	}
+	for _, value := range []string{"0.4", "0.45 0.5"} { // the second replaces
+		if err := st.SaveSetting("rate", value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.Close()
+
+	st, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if v, ok, err := st.Setting("rate"); v != "0.45 0.5" || !ok || err != nil {
+		t.Fatalf("after reopening the setting = %q, %v, %v", v, ok, err)
+	}
+	if err := st.DeleteSetting("rate"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := st.Setting("rate"); ok {
+		t.Fatal("a deleted setting is still there")
+	}
+	if err := st.DeleteSetting("never-existed"); err != nil {
+		t.Fatalf("deleting a missing setting: %v", err)
+	}
+}
+
 // TestOlderDatabaseIsUpgraded: a database at the first released schema gains
 // the later tables and keeps its data.
 func TestOlderDatabaseIsUpgraded(t *testing.T) {
@@ -492,6 +527,9 @@ INSERT INTO counters(name, value) VALUES ('cmd:hugs', 7);`); err != nil {
 	}
 	if err := st.SaveCommand("new", "works"); err != nil {
 		t.Fatalf("the commands table is missing after the upgrade: %v", err)
+	}
+	if err := st.SaveSetting("new", "works"); err != nil {
+		t.Fatalf("the settings table is missing after the upgrade: %v", err)
 	}
 }
 

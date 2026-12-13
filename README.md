@@ -35,7 +35,7 @@ Streamlabs, runs on your own machine, and talks only to Twitch.
 | `!so <@user>` (`!shoutout`) | Mods | Shout out another streamer. |
 | `!permit <@user>` | Mods | Let a viewer post links for a minute. |
 | `!command add\|edit\|remove <name> [response]` (`!cmd`) | Mods | Manage text commands from chat. |
-| `!gamblewinrate [rate]` (`!winrate`) | Mods | Show the gamble win chance, or set it (`0.45` or `45%`) until the bot restarts. |
+| `!gamblewinrate [rate]` (`!winrate`) | Mods | Show the gamble win chance, or set it (`0.45` or `45%`). |
 
 Amounts can be written as `500`, `10k`, `4.5m`, `50%` or `all`. Any command
 can be turned off in `[commands].disabled`.

@@ -67,7 +67,7 @@ type cached struct {
 // migrations[v] is the SQL that upgrades a database at schema version v to
 // v+1; the version is stored in SQLite's user_version. An empty database is
 // version 0. To change the schema, append a step.
-var migrations = []string{schemaV1, schemaV2}
+var migrations = []string{schemaV1, schemaV2, schemaV3}
 
 // schemaV1 is the first released schema.
 const schemaV1 = `
@@ -100,6 +100,14 @@ const schemaV2 = `
 CREATE TABLE commands (
     name     TEXT PRIMARY KEY,
     response TEXT NOT NULL
+);
+`
+
+// schemaV3 adds the settings changed from chat.
+const schemaV3 = `
+CREATE TABLE settings (
+    name  TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 );
 `
 
@@ -504,6 +512,30 @@ func (s *Store) DeleteCommand(name string) error {
 
 // CommandCounter names the counter behind a command's {count} placeholder.
 func CommandCounter(command string) string { return "cmd:" + command }
+
+// Setting returns a setting changed from chat. ok is false when it was never
+// set.
+func (s *Store) Setting(name string) (value string, ok bool, err error) {
+	err = s.db.QueryRow(`SELECT value FROM settings WHERE name = ?`, name).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return value, err == nil, err
+}
+
+// SaveSetting sets a setting or replaces its value.
+func (s *Store) SaveSetting(name, value string) error {
+	_, err := s.db.Exec(`
+        INSERT INTO settings(name, value) VALUES(?, ?)
+        ON CONFLICT(name) DO UPDATE SET value = excluded.value`, name, value)
+	return err
+}
+
+// DeleteSetting forgets a setting.
+func (s *Store) DeleteSetting(name string) error {
+	_, err := s.db.Exec(`DELETE FROM settings WHERE name = ?`, name)
+	return err
+}
 
 // SetSub sets a user's subscriber status.
 func (s *Store) SetSub(id, login string, isSub bool) {

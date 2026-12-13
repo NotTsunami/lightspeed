@@ -17,6 +17,81 @@ func gambleBot(t *testing.T) *Bot {
 	return b
 }
 
+// restarted returns a new bot over b's database, with b's config after
+// mutate.
+func restarted(t *testing.T, b *Bot, mutate func(*config.Config)) *Bot {
+	t.Helper()
+	cfg := *b.cfg
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	next, err := New(b.ctx, &cfg, b.store, b.tw, testChannelID, Account{ID: testBotID, Login: "lightspeedbot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return next
+}
+
+// TestGambleWinRateSurvivesRestart: the rate set from chat is still in force
+// after a restart, until gamble.win_chance is edited.
+func TestGambleWinRateSurvivesRestart(t *testing.T) {
+	b := gambleBot(t)
+	if got := restarted(t, b, nil).gambleWinChance(); got != 0.6 {
+		t.Fatalf("with nothing set from chat the win chance is %v, want the config's 0.6", got)
+	}
+
+	asMod(t, b, "!gamblewinrate 33.33%")
+	b = restarted(t, b, nil)
+	if got := b.gambleWinChance(); got != 0.3333 {
+		t.Fatalf("after a restart the win chance is %v, want the 0.3333 set from chat", got)
+	}
+	// Set again after a restart, it is still measured against the config.
+	asMod(t, b, "!gamblewinrate 0.1")
+	if got := restarted(t, b, nil).gambleWinChance(); got != 0.1 {
+		t.Fatalf("after a second change and restart the win chance is %v, want 0.1", got)
+	}
+
+	// Editing the config is the newer change: it applies, and going back to the
+	// old config value doesn't bring the chat rate back.
+	edited := restarted(t, b, func(c *config.Config) { c.Gamble.WinChance = 0.7 })
+	if got := edited.gambleWinChance(); got != 0.7 {
+		t.Fatalf("after editing gamble.win_chance the win chance is %v, want 0.7", got)
+	}
+	if got := restarted(t, b, nil).gambleWinChance(); got != 0.6 {
+		t.Fatalf("the discarded chat rate came back: win chance %v, want 0.6", got)
+	}
+}
+
+// TestGambleWinRateIgnoresUnreadableSetting: a saved value that isn't a rate
+// is discarded, not applied.
+func TestGambleWinRateIgnoresUnreadableSetting(t *testing.T) {
+	b := gambleBot(t)
+	for _, saved := range []string{"", "lots", "0.5", "1.5 0.6", "-1 0.6", "NaN 0.6"} {
+		if err := b.store.SaveSetting(winRateSetting, saved); err != nil {
+			t.Fatal(err)
+		}
+		if got := restarted(t, b, nil).gambleWinChance(); got != 0.6 {
+			t.Errorf("a saved %q gave a win chance of %v, want the config's 0.6", saved, got)
+		}
+		if _, ok, _ := b.store.Setting(winRateSetting); ok {
+			t.Errorf("a saved %q was kept", saved)
+		}
+	}
+}
+
+// TestGambleWinRateNotChangedWhenUnsaved: if the rate can't be saved it isn't
+// applied either, so chat and the next restart agree.
+func TestGambleWinRateNotChangedWhenUnsaved(t *testing.T) {
+	b := gambleBot(t)
+	b.store.Close()
+	if got := asMod(t, b, "!gamblewinrate 0.9"); got != "@amod I couldn't save that. Try again." {
+		t.Fatalf("a failed save answered %q", got)
+	}
+	if got := b.gambleWinChance(); got != 0.6 {
+		t.Fatalf("a rate that wasn't saved was applied: %v", got)
+	}
+}
+
 func TestGambleWinRateCommand(t *testing.T) {
 	b := gambleBot(t)
 
@@ -30,7 +105,7 @@ func TestGambleWinRateCommand(t *testing.T) {
 		t.Fatalf("showing the rate answered %q", got)
 	}
 
-	if got := asMod(t, b, "!gamblewinrate 1.0"); got != "@amod the gamble win rate is now 100%, until the bot restarts (it was 60%)." {
+	if got := asMod(t, b, "!gamblewinrate 1.0"); got != "@amod the gamble win rate is now 100% (it was 60%)." {
 		t.Fatalf("setting 1.0 answered %q", got)
 	}
 	for range 20 {
@@ -65,7 +140,7 @@ func TestGambleWinRateCommand(t *testing.T) {
 	if got := b.gambleWinChance(); got != 0.125 {
 		t.Fatalf("a refused rate changed the win chance to %v", got)
 	}
-	// The config itself is untouched: it applies again after a restart.
+	// The config itself is untouched: the rate is kept in the database.
 	if b.cfg.Gamble.WinChance != 0.6 {
 		t.Fatalf("the config's win chance changed to %v", b.cfg.Gamble.WinChance)
 	}

@@ -65,8 +65,8 @@ type Bot struct {
 	sharedChat atomic.Bool
 	// chatLines counts the channel's chat messages, which timers wait on.
 	chatLines atomic.Int64
-	// winChance is the gamble win chance as float64 bits: the config's, until a
-	// moderator changes it with !gamblewinrate.
+	// winChance is the gamble win chance as float64 bits: the config's, or the
+	// one a moderator set with !gamblewinrate.
 	winChance atomic.Uint64
 	// elevated is whether the bot is the broadcaster, a moderator or a VIP,
 	// which sets its chat rate limit.
@@ -125,6 +125,10 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, tw Twitch, br
 	if err != nil {
 		return nil, fmt.Errorf("load the commands added from chat: %w", err)
 	}
+	winChance, err := loadWinChance(cfg, st)
+	if err != nil {
+		return nil, fmt.Errorf("load the gamble win rate set from chat: %w", err)
+	}
 	b := &Bot{
 		ctx:           ctx,
 		cfg:           cfg,
@@ -154,7 +158,7 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, tw Twitch, br
 		b.elevated.Store(true)
 	}
 	b.loyalty.SetLiveCheck(b.Live)
-	b.winChance.Store(math.Float64bits(cfg.Gamble.WinChance))
+	b.winChance.Store(math.Float64bits(winChance))
 	return b, nil
 }
 
