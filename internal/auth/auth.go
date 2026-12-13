@@ -34,7 +34,12 @@ const (
 
 	// refreshSkew refreshes this long before expiry.
 	refreshSkew = 10 * time.Minute
+)
 
+// The refresher's timing; variables so tests can shorten them.
+var (
+	// checkEvery is how often the refresher looks at the token.
+	checkEvery = time.Minute
 	// validateEvery is how often Twitch requires a running app to validate its
 	// tokens.
 	validateEvery = time.Hour
@@ -207,7 +212,7 @@ func (m *Manager) validate(ctx context.Context, accessToken string) (Identity, e
 // ahead of expiry and validates hourly. It returns nil when ctx ends, or
 // ErrReauthRequired once Twitch has rejected the login for good.
 func (m *Manager) RunRefresher(ctx context.Context) error {
-	tick := time.NewTicker(time.Minute)
+	tick := time.NewTicker(checkEvery)
 	defer tick.Stop()
 	validated := time.Now() // the caller validated at startup
 	failures := 0

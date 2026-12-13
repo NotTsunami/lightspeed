@@ -513,3 +513,44 @@ func TestOwnerAccountBot(t *testing.T) {
 	b.HandleEvent(chatEvent("100", "streamer", line, owner))
 	noLine(t, b) // "!loop" coming back is the bot's own line, not a new command
 }
+
+// TestShoutoutForUnknownChannel: a failed lookup is reported to the moderator
+// who asked; a raid's automatic shoutout fails quietly.
+func TestShoutoutForUnknownChannel(t *testing.T) {
+	b, _, tw := newBot(t, nil)
+	tw.ids = map[string]string{} // nobody exists
+	if got := asMod(t, b, "!so @ghost"); got != "@amod I couldn't find a channel called ghost." {
+		t.Fatalf("unknown channel = %q", got)
+	}
+	if got := asMod(t, b, "!so"); !strings.Contains(got, "usage:") {
+		t.Fatalf("no argument = %q", got)
+	}
+	b.HandleEvent(eventsub.Event{Type: "channel.raid", FromBroadcasterLogin: "ghost", Viewers: 50})
+	noLine(t, b)
+}
+
+// TestRaidAnnouncedAndShoutedOutWhileLive: a raid gets its announcement, the
+// shoutout line, and Twitch's shoutout card when the stream is live.
+func TestRaidAnnouncedAndShoutedOutWhileLive(t *testing.T) {
+	b, _, tw := newBot(t, func(c *config.Config) {
+		c.Events = config.EventsConfig{Enabled: true, RaidMessage: "{user} raided {channel} with {viewers}"}
+	})
+	b.SetLive(true)
+	b.HandleEvent(eventsub.Event{Type: "channel.raid", FromBroadcasterLogin: "raider", FromBroadcasterName: "Raider", Viewers: 42})
+	if got := nextLine(t, b); got != "Raider raided mychannel with 42" {
+		t.Fatalf("raid announcement = %q", got)
+	}
+	if got := nextLine(t, b); !strings.Contains(got, "twitch.tv/raider") {
+		t.Fatalf("raid shoutout = %q", got)
+	}
+	eventually(t, "the native shoutout", func() bool { return len(tw.shoutoutCalls()) == 1 })
+}
+
+func TestTruncate(t *testing.T) {
+	if got := truncate("short", 80); got != "short" {
+		t.Errorf("truncate left a short line as %q", got)
+	}
+	if got := truncate("héllo wörld", 5); got != "héllo…" {
+		t.Errorf("truncate = %q, want it cut on a character boundary", got)
+	}
+}

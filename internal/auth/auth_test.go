@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -261,5 +262,129 @@ func TestPollToken(t *testing.T) {
 		if c.want == pollAuthorized && tok.AccessToken != "a" {
 			t.Errorf("authorized poll returned token %+v", tok)
 		}
+	}
+}
+
+// fastRefresher shortens the refresher's timing for a test.
+func fastRefresher(t *testing.T, validate time.Duration) {
+	t.Helper()
+	oldCheck, oldValidate := checkEvery, validateEvery
+	checkEvery, validateEvery = 5*time.Millisecond, validate
+	t.Cleanup(func() { checkEvery, validateEvery = oldCheck, oldValidate })
+}
+
+// runRefresher runs the refresher until stop is called, and returns what it
+// returned.
+func runRefresher(m *Manager) (stop func() error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- m.RunRefresher(ctx) }()
+	return func() error {
+		cancel()
+		return <-done
+	}
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// TestRefresherRenewsAnExpiringToken: the token is replaced before it runs
+// out, and a clean shutdown is not an error.
+func TestRefresherRenewsAnExpiringToken(t *testing.T) {
+	fastRefresher(t, time.Hour)
+	m, _ := Open(Config{ClientID: "cid", TokenPath: filepath.Join(t.TempDir(), "t.json")})
+	m.token = Token{AccessToken: "old", RefreshToken: "r1", ExpiresAt: time.Now().Add(time.Minute)}
+	fakeTwitch(t, m, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/oauth2/token" {
+			t.Errorf("unexpected request to %s", r.URL.Path)
+		}
+		w.Write([]byte(`{"access_token":"new","refresh_token":"r2","expires_in":14400}`))
+	})
+	stop := runRefresher(m)
+	waitFor(t, "the token to be refreshed", func() bool { return m.AccessToken() == "new" })
+	if err := stop(); err != nil {
+		t.Fatalf("a refresher stopped by its context returned %v", err)
+	}
+}
+
+// TestRefresherValidatesOnSchedule: Twitch requires a running app to validate
+// its token every hour; the refresher does, without refreshing a live token.
+func TestRefresherValidatesOnSchedule(t *testing.T) {
+	fastRefresher(t, 10*time.Millisecond)
+	m, _ := Open(Config{ClientID: "cid", TokenPath: filepath.Join(t.TempDir(), "t.json")})
+	m.token = Token{AccessToken: "live", RefreshToken: "r1", ExpiresAt: time.Now().Add(4 * time.Hour)}
+	var validations, refreshes atomic.Int32
+	fakeTwitch(t, m, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/validate":
+			if r.Header.Get("Authorization") != "OAuth live" {
+				t.Errorf("validated with %q", r.Header.Get("Authorization"))
+			}
+			validations.Add(1)
+			w.Write([]byte(`{"login":"thebot","user_id":"999"}`))
+		default:
+			refreshes.Add(1)
+		}
+	})
+	stop := runRefresher(m)
+	waitFor(t, "two validations", func() bool { return validations.Load() >= 2 })
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	if n := refreshes.Load(); n != 0 {
+		t.Fatalf("a live token was refreshed %d times", n)
+	}
+}
+
+// TestRefresherStopsWhenTheLoginIsRejected: a refresh token Twitch refuses
+// ends the refresher with ErrReauthRequired, which stops the bot.
+func TestRefresherStopsWhenTheLoginIsRejected(t *testing.T) {
+	fastRefresher(t, time.Hour)
+	m, _ := Open(Config{ClientID: "cid", TokenPath: filepath.Join(t.TempDir(), "t.json")})
+	m.token = Token{AccessToken: "old", RefreshToken: "revoked", ExpiresAt: time.Now().Add(time.Minute)}
+	fakeTwitch(t, m, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"status":400,"message":"Invalid refresh token"}`, http.StatusBadRequest)
+	})
+	done := make(chan error, 1)
+	go func() { done <- m.RunRefresher(context.Background()) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrReauthRequired) {
+			t.Fatalf("err = %v, want ErrReauthRequired", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the refresher kept running with a rejected login")
+	}
+}
+
+// TestRefresherRidesOutAnOutage: a Twitch outage is retried, not treated as a
+// rejected login, and the token is refreshed once Twitch is back.
+func TestRefresherRidesOutAnOutage(t *testing.T) {
+	fastRefresher(t, time.Hour)
+	m, _ := Open(Config{ClientID: "cid", TokenPath: filepath.Join(t.TempDir(), "t.json")})
+	m.token = Token{AccessToken: "old", RefreshToken: "r1", ExpiresAt: time.Now().Add(time.Minute)}
+	var calls atomic.Int32
+	fakeTwitch(t, m, func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) <= 3 {
+			http.Error(w, "upstream down", http.StatusServiceUnavailable)
+			return
+		}
+		w.Write([]byte(`{"access_token":"new","refresh_token":"r2","expires_in":14400}`))
+	})
+	stop := runRefresher(m)
+	waitFor(t, "the refresh after the outage", func() bool { return m.AccessToken() == "new" })
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	if n := calls.Load(); n < 4 {
+		t.Fatalf("%d refresh attempts, want the three failures and a success", n)
 	}
 }

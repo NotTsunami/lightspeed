@@ -132,3 +132,50 @@ func TestProseLeavesOutEmotes(t *testing.T) {
 		t.Fatalf("an all-emote message has prose %q, want none", got.Prose)
 	}
 }
+
+// TestOnlyNotificationsReachTheHandler: a revocation is reported, not
+// delivered, and housekeeping or unknown frames are ignored.
+func TestOnlyNotificationsReachTheHandler(t *testing.T) {
+	delivered := 0
+	c := New("", nil, nil, func(Event) { delivered++ })
+	frame := func(messageType, payload string) envelope {
+		var env envelope
+		env.Metadata.MessageType = messageType
+		env.Metadata.SubscriptionType = "channel.follow"
+		env.Payload = json.RawMessage(payload)
+		return env
+	}
+	for _, env := range []envelope{
+		frame("revocation", `{"subscription": {"status": "authorization_revoked"}}`),
+		frame("session_keepalive", `{}`),
+		frame("session_welcome", `{}`),
+		frame("something_new", `{}`),
+	} {
+		c.handleFrame(env)
+	}
+	if delivered != 0 {
+		t.Fatalf("%d non-notification frames reached the handler", delivered)
+	}
+	c.handleFrame(frame("notification", `{"event": {"user_id": "7"}}`))
+	c.handleFrame(frame("notification", `not json`))
+	if delivered != 1 {
+		t.Fatalf("%d events delivered, want the one well-formed notification", delivered)
+	}
+}
+
+// TestHandlerPanicIsContained: one bad event doesn't take the client down.
+func TestHandlerPanicIsContained(t *testing.T) {
+	calls := 0
+	c := New("", nil, nil, func(Event) {
+		calls++
+		if calls == 1 {
+			panic("boom")
+		}
+	})
+	payload := json.RawMessage(`{"event": {"user_id": "7"}}`)
+	c.dispatch("channel.follow", payload)
+	c.dispatch("channel.follow", payload)
+	if calls != 2 {
+		t.Fatalf("the handler ran %d times, want it to keep running after a panic", calls)
+	}
+}

@@ -2,6 +2,7 @@ package webui
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -462,5 +463,42 @@ func TestBrokenConfigIsNotOverwritten(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(path); string(got) != broken {
 		t.Fatalf("the broken config was modified:\n%s", got)
+	}
+}
+
+// TestRunServesUntilCancelled: Run reports where it is listening, serves the
+// page there, and stops cleanly when its context ends.
+func TestRunServesUntilCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- NewServer(filepath.Join(t.TempDir(), "config.toml")).Run(ctx, "127.0.0.1:0", func(url string) { ready <- url })
+	}()
+
+	var url string
+	select {
+	case url = <-ready:
+	case err := <-done:
+		t.Fatalf("Run returned before it was ready: %v", err)
+	}
+	for _, path := range []string{"/", "/api/config", "/api/presets"} {
+		resp, err := http.Get(url + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("GET %s: status %d", path, resp.StatusCode)
+		}
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Run after cancel = %v, want a clean stop", err)
+	}
+	if _, err := http.Get(url + "/"); err == nil {
+		t.Error("the server still answers after Run returned")
 	}
 }
