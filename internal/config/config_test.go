@@ -432,6 +432,24 @@ func TestEconomyValidation(t *testing.T) {
 	}
 }
 
+func TestPermitSecondsValidation(t *testing.T) {
+	for _, n := range []int{0, -1, 3601} {
+		c := baseValid()
+		c.Filters.PermitSeconds = n
+		if err := c.Validate(); err == nil {
+			t.Errorf("permit_seconds = %d accepted", n)
+		}
+	}
+	c := baseValid()
+	if c.Filters.PermitSeconds != 60 {
+		t.Errorf("default permit_seconds = %d, want 60", c.Filters.PermitSeconds)
+	}
+	c.Filters.Enabled, c.Filters.PermitSeconds = false, 0
+	if err := c.Validate(); err != nil {
+		t.Errorf("permit_seconds is unused with filters off: %v", err)
+	}
+}
+
 // TestCurrencyNameNormalized: the currency name is chat text like any other,
 // and a blank one falls back to "points".
 func TestCurrencyNameNormalized(t *testing.T) {

@@ -50,6 +50,7 @@ func init() {
 		"commands":    {run: noArgs((*Bot).cmdCommands)},
 		"8ball":       {run: (*Bot).cmdEightBall, feature: func(c *config.Config) bool { return c.Fun.Enabled }, listed: true},
 		"so":          {run: (*Bot).cmdShoutout, feature: func(c *config.Config) bool { return c.Shoutout.Enabled }, modOnly: true},
+		"permit":      {run: (*Bot).cmdPermit, feature: func(c *config.Config) bool { return c.Filters.Enabled }, modOnly: true},
 	}
 }
 
@@ -95,6 +96,30 @@ func loginArg(arg string) string {
 
 // notAUsername answers an argument loginArg rejected.
 const notAUsername = "that doesn't look like a username."
+
+// cmdPermit handles the mod-only `!permit <@user>`: for filters.permit_seconds
+// the viewer's messages skip the link filter, and only that filter.
+func (b *Bot) cmdPermit(m Message, args []string) {
+	if len(args) == 0 {
+		b.reply(m, "usage: permit <@user>")
+		return
+	}
+	login := loginArg(args[0])
+	if login == "" {
+		b.reply(m, notAUsername)
+		return
+	}
+	b.permits.mark(login, time.Now())
+	b.say(fmt.Sprintf("@%s you can post links for the next %s.", login, formatSeconds(b.cfg.Filters.PermitSeconds)))
+}
+
+// formatSeconds renders a short span such as "60 seconds" or "5 minutes".
+func formatSeconds(n int) string {
+	if n >= 120 && n%60 == 0 {
+		return plural(int64(n/60), "minute")
+	}
+	return plural(int64(n), "second")
+}
 
 // cmdGive handles `!give <@user> <amount|N%|all>`. The recipient must have
 // chatted before, so a typo can't send points into the void.

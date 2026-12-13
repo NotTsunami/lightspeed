@@ -110,6 +110,9 @@ type Message struct {
 	// that judge how a message is written (caps, symbols) read it, so a row of
 	// emotes isn't shouting.
 	Prose string
+	// LinksPermitted lets this message past the link filter (!permit). Every
+	// other rule still applies.
+	LinksPermitted bool
 }
 
 // heuristic judges a message by its shape; it backs the non-word presets.
@@ -169,6 +172,9 @@ func (e *Engine) Check(m Message) Result {
 	}
 
 	for _, h := range e.heuristics {
+		if m.LinksPermitted && h.rule == ruleLinks {
+			continue
+		}
 		text := m.Text
 		if h.prose {
 			text = m.Prose

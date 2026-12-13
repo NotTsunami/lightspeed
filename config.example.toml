@@ -26,7 +26,7 @@ prefix = "!"
 
 # Built-in commands to turn off, by name (disabling one disables its aliases):
 # ping, points, gamble, duel, accept, decline, leaderboard, give, addpoints,
-# uptime, followage, watchtime, commands, 8ball, stats, so.
+# uptime, followage, watchtime, commands, 8ball, stats, so, permit.
 # disabled = ["gamble", "duel"]
 
 # Text commands. Placeholders: {user} {channel} {count} (a persistent counter).
@@ -113,6 +113,8 @@ blocked_patterns = []        # Go regular expressions; (?i) ignores case
 # Presets: profanity, ascii_spam (symbol walls), caps_spam (shouting),
 # repeated_chars (floods), link_spam (URLs).
 presets = []
+# How long the mod-only `!permit <@user>` lets a viewer post links (1 to 3600).
+permit_seconds = 60
 
 [events]
 # Blank a message to silence that alert. Each follower is thanked once, and at

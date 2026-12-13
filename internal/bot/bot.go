@@ -79,6 +79,8 @@ type Bot struct {
 	// timedOut is per user: a timeout already sent covers the messages they
 	// got in before it landed.
 	timedOut *cooldowns
+	// permits is per login: when a moderator last ran !permit for them.
+	permits *cooldowns
 
 	// ownSent holds the lines the bot sent lately, by text. It is set only when
 	// the bot runs on the channel owner's account: chat events from that account
@@ -128,6 +130,7 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, tw Twitch, br
 		customCD:      newCooldowns(),
 		warnCD:        newCooldowns(),
 		timedOut:      newCooldowns(),
+		permits:       newCooldowns(),
 		duels:         make(map[string]*pendingDuel),
 		followChecked: make(map[string]followCheck),
 	}
@@ -248,7 +251,11 @@ func (b *Bot) onMessage(m Message) {
 
 	exempt := isExempt(m.User.Badges)
 	if !exempt {
-		if res := b.filters.Check(filters.Message{Text: m.Message, Prose: m.Prose}); res.Blocked {
+		if res := b.filters.Check(filters.Message{
+			Text:           m.Message,
+			Prose:          m.Prose,
+			LinksPermitted: b.permits.remaining(m.User.Name, seconds(b.cfg.Filters.PermitSeconds), time.Now()) > 0,
+		}); res.Blocked {
 			b.applyModeration(m, res)
 			return
 		}
@@ -576,6 +583,7 @@ func (b *Bot) sweep(now time.Time) {
 	b.lastCmd.sweep(now, fixedWindow(minCommandInterval))
 	b.warnCD.sweep(now, fixedWindow(warnInterval))
 	b.timedOut.sweep(now, fixedWindow(timeoutInterval))
+	b.permits.sweep(now, fixedWindow(seconds(b.cfg.Filters.PermitSeconds)))
 	b.gambleCD.sweep(now, fixedWindow(seconds(b.cfg.Gamble.CooldownSeconds)))
 	b.duelCD.sweep(now, fixedWindow(seconds(b.cfg.Duel.CooldownSeconds)))
 	b.customCD.sweep(now, func(name string) time.Duration {

@@ -150,6 +150,7 @@ var BuiltinCommands = []BuiltinCommand{
 	{"8ball", []string{"eightball"}, "Fun: ask the magic 8-ball a yes/no question."},
 	{"stats", []string{"gamblestats"}, "Show your (or another chatter's) gamble record."},
 	{"so", []string{"shoutout"}, "Mod-only: shout out another streamer."},
+	{"permit", nil, "Mod-only: let a viewer post links for a short while."},
 }
 
 // canonicalCommand maps every built-in name and alias to its canonical name.
@@ -264,6 +265,8 @@ type FiltersConfig struct {
 	BlockedWords    []string `toml:"blocked_words"`
 	BlockedPatterns []string `toml:"blocked_patterns"` // regexps on the raw message
 	Presets         []string `toml:"presets"`          // names from FilterPresets
+	// PermitSeconds is how long !permit lets a viewer past the link filter.
+	PermitSeconds int `toml:"permit_seconds"`
 }
 
 // FilterPreset names a built-in rule bundle implemented in package filters.
@@ -357,6 +360,7 @@ func (c *Config) applyDefaults() {
 		Enabled:        true,
 		Action:         "delete",
 		TimeoutSeconds: 600,
+		PermitSeconds:  60,
 	}
 	c.Events = EventsConfig{
 		Enabled:        true,
@@ -549,6 +553,9 @@ func (c *Config) Validate() error {
 		if c.Filters.TimeoutSeconds > 1209600 {
 			return fmt.Errorf("filters.timeout_seconds must be <= 1209600 (Twitch's 14-day timeout cap)")
 		}
+	}
+	if c.Filters.Enabled && (c.Filters.PermitSeconds < 1 || c.Filters.PermitSeconds > 3600) {
+		return fmt.Errorf("filters.permit_seconds must be between 1 and 3600")
 	}
 	for _, p := range c.Filters.BlockedPatterns {
 		if _, err := regexp.Compile(p); err != nil {

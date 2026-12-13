@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NotTsunami/lightspeed/internal/config"
 )
@@ -131,4 +132,64 @@ func TestVIPsBypassFiltersAndCooldowns(t *testing.T) {
 	// A regular chatter is still held to all of it.
 	b.HandleEvent(chatEvent("8", "regular", "badword", nil))
 	eventually(t, "the regular chatter's timeout", func() bool { return len(tw.timeoutCalls()) == 1 })
+}
+
+// TestPermitOpensTheLinkFilterOnly: a permitted viewer may post links for the
+// permit window; every other rule still applies to them, and to everyone else
+// the link rule does too.
+func TestPermitOpensTheLinkFilterOnly(t *testing.T) {
+	b, _, tw := newBot(t, func(c *config.Config) {
+		filtersWith("delete")(c)
+		c.Filters.Presets = []string{"link_spam"}
+		c.Filters.PermitSeconds = 60
+	})
+	mod := map[string]int{"moderator": 1}
+	post := func(userID, login, id, text string) {
+		ev := chatEvent(userID, login, text, nil)
+		ev.MessageID = id
+		b.HandleEvent(ev)
+		b.jobs.Wait()
+	}
+
+	post("7", "viewer", "before", "my clip: example.com/clip")
+	if got := tw.deletedIDs(); len(got) != 1 || got[0] != "before" {
+		t.Fatalf("an unpermitted link was not deleted: %v", got)
+	}
+
+	// Viewers can't permit anyone, themselves included.
+	b.HandleEvent(chatEvent("7", "viewer", "!permit @viewer", nil))
+	noLine(t, b)
+
+	b.HandleEvent(chatEvent("5", "amod", "!permit @Viewer", mod))
+	if got := nextLine(t, b); got != "@viewer you can post links for the next 60 seconds." {
+		t.Fatalf("permit line = %q", got)
+	}
+	post("7", "viewer", "permitted", "my clip: example.com/clip")
+	post("7", "viewer", "swearing", "badword example.com/clip")
+	post("8", "other", "someone-else", "also see example.com")
+	if got := tw.deletedIDs(); len(got) != 3 || got[1] != "swearing" || got[2] != "someone-else" {
+		t.Fatalf("deleted %v; want the permitted link kept, the blocked word and the other chatter's link removed", got)
+	}
+
+	// The permit runs out.
+	b.permits.mark("viewer", time.Now().Add(-2*time.Minute))
+	post("7", "viewer", "expired", "my clip: example.com/clip")
+	if got := tw.deletedIDs(); len(got) != 4 || got[3] != "expired" {
+		t.Fatalf("a link after the permit ran out was not deleted: %v", got)
+	}
+
+	for text, want := range map[string]string{"!permit": "usage:", "!permit https://x.example/y": notAUsername} {
+		b.HandleEvent(chatEvent("5", "amod", text, mod))
+		if got := nextLine(t, b); !strings.Contains(got, want) {
+			t.Errorf("%q answered %q", text, got)
+		}
+	}
+}
+
+func TestFormatSeconds(t *testing.T) {
+	for n, want := range map[int]string{1: "1 second", 60: "60 seconds", 90: "90 seconds", 120: "2 minutes", 300: "5 minutes", 3600: "60 minutes"} {
+		if got := formatSeconds(n); got != want {
+			t.Errorf("formatSeconds(%d) = %q, want %q", n, got, want)
+		}
+	}
 }
