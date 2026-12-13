@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strconv"
@@ -27,11 +28,6 @@ type User struct {
 	Name        string // login
 	DisplayName string
 	Badges      map[string]int // set -> version
-}
-
-// ChatSender posts a message to the channel's chat.
-type ChatSender interface {
-	SendChatMessage(ctx context.Context, text string) error
 }
 
 // handleChat runs a channel.chat.message event through the pipeline.
@@ -88,23 +84,8 @@ func (b *Bot) SetSharedChat(active bool) {
 	}
 }
 
-// ShoutoutTarget describes the channel being shouted out.
-type ShoutoutTarget struct {
-	ID, Login, Name string
-	Game, Title     string // current or last
-}
-
-// Shoutouts looks up channels and fires Twitch's native shoutout.
-type Shoutouts interface {
-	Lookup(ctx context.Context, login string) (ShoutoutTarget, error)
-	Shoutout(ctx context.Context, toID string) error
-}
-
 // cmdShoutout handles `!so <@user>`.
 func (b *Bot) cmdShoutout(m Message, args []string) {
-	if b.shoutouts == nil {
-		return
-	}
 	if len(args) == 0 {
 		b.reply(m, "usage: so <@user>")
 		return
@@ -123,7 +104,7 @@ func (b *Bot) shoutout(login string, onFail func(string)) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	t, err := b.shoutouts.Lookup(ctx, login)
+	u, err := b.tw.GetUserByLogin(ctx, login)
 	if err != nil {
 		log().Warnw("shoutout lookup failed", "login", login, "err", err)
 		if onFail != nil {
@@ -131,19 +112,16 @@ func (b *Bot) shoutout(login string, onFail func(string)) {
 		}
 		return
 	}
-	game := t.Game
-	if game == "" {
-		game = "something great"
-	}
-	name := t.Name
-	if name == "" {
-		name = t.Login
+	// The category and title are a nicety; the shoutout goes out without them.
+	info, err := b.tw.GetChannelInfo(ctx, u.ID)
+	if err != nil {
+		log().Debugw("shoutout channel lookup failed", "login", u.Login, "err", err)
 	}
 	b.say(strings.NewReplacer(
-		"{user}", name,
-		"{login}", t.Login,
-		"{game}", game,
-		"{title}", t.Title,
+		"{user}", cmp.Or(u.Name, u.Login),
+		"{login}", u.Login,
+		"{game}", cmp.Or(info.Game, "something great"),
+		"{title}", info.Title,
 		"{channel}", b.cfg.Twitch.Channel,
 	).Replace(b.cfg.Shoutout.Message))
 
@@ -151,21 +129,21 @@ func (b *Bot) shoutout(login string, onFail func(string)) {
 		return
 	}
 	if !b.Live() {
-		log().Debugw("native shoutout skipped: stream is offline", "login", t.Login)
+		log().Debugw("native shoutout skipped: stream is offline", "login", u.Login)
 		return
 	}
-	if err := b.shoutouts.Shoutout(ctx, t.ID); err != nil {
+	if err := b.tw.Shoutout(ctx, u.ID); err != nil {
 		// Usually Twitch's shoutout cooldown.
-		log().Infow("native shoutout not sent (Twitch cooldown, or the bot isn't a moderator)", "login", t.Login, "err", err)
+		log().Infow("native shoutout not sent (Twitch cooldown, or the bot isn't a moderator)", "login", u.Login, "err", err)
 		return
 	}
-	log().Infow("shoutout sent", "to", t.Login)
+	log().Infow("shoutout sent", "to", u.Login)
 }
 
 // raidShoutout shouts out a raider when configured.
 func (b *Bot) raidShoutout(ev eventsub.Event) {
 	sc := b.cfg.Shoutout
-	if !sc.Enabled || !sc.AutoOnRaid || b.shoutouts == nil || ev.FromBroadcasterLogin == "" {
+	if !sc.Enabled || !sc.AutoOnRaid || ev.FromBroadcasterLogin == "" {
 		return
 	}
 	if ev.Viewers < sc.MinRaidViewers {

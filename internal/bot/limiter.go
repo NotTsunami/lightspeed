@@ -15,13 +15,8 @@ func newLimiter(name string, running, max int) *limiter {
 	return &limiter{name: name, slots: make(chan struct{}, running), max: int32(max)}
 }
 
-// Go runs fn in the background, or returns false when full. A nil limiter
-// runs fn unbounded.
+// Go runs fn in the background, or returns false when full.
 func (l *limiter) Go(what string, fn func()) bool {
-	if l == nil {
-		go fn()
-		return true
-	}
 	if l.admitted.Add(1) > l.max {
 		l.admitted.Add(-1)
 		log().Debugw("busy; dropped background work", "queue", l.name, "what", what)

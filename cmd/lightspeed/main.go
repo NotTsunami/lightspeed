@@ -19,11 +19,9 @@ import (
 	"github.com/NotTsunami/lightspeed/internal/bot"
 	"github.com/NotTsunami/lightspeed/internal/config"
 	"github.com/NotTsunami/lightspeed/internal/eventsub"
-	"github.com/NotTsunami/lightspeed/internal/filters"
 	"github.com/NotTsunami/lightspeed/internal/fsutil"
 	"github.com/NotTsunami/lightspeed/internal/helix"
 	"github.com/NotTsunami/lightspeed/internal/logging"
-	"github.com/NotTsunami/lightspeed/internal/loyalty"
 	"github.com/NotTsunami/lightspeed/internal/store"
 )
 
@@ -118,41 +116,23 @@ func run() error {
 	go st.RunFlusher(2*time.Second, flushStop)
 	defer close(flushStop)
 
-	lm := loyalty.New(st, cfg.Loyalty, botUser.Login) // the bot never earns its own points
-	fe := filters.New(cfg.Filters)
-
 	hx := helix.New(cfg.Auth.ClientID, tok.AccessToken, &http.Client{Timeout: 15 * time.Second})
 	broadcasterID, err := channelID(ctx, hx, cfg.Twitch.Channel, botUser)
 	if err != nil {
 		return err
 	}
-	api := twitchAPI{hx: hx, broadcasterID: broadcasterID, actorID: botUser.UserID}
-	b := bot.New(cfg, st, fe, lm, bot.Deps{
-		Chat:          api,
-		Moderator:     api,
-		Info:          api,
-		Chatters:      api,
-		Shoutouts:     api,
-		BroadcasterID: broadcasterID,
-		BotID:         botUser.UserID,
-	})
-	syncStreamState(ctx, hx, b, cfg, broadcasterID)
-	go watchStreamState(ctx, hx, b, broadcasterID)
-	go lm.Run(ctx)
-	go b.RunTimers(ctx)
+	b := bot.New(cfg, st, hx.Channel(broadcasterID, botUser.UserID), broadcasterID,
+		bot.Account{ID: botUser.UserID, Login: botUser.Login})
 
-	// Lurkers earn too: poll the chatter list (needs the bot to be a mod).
-	if cfg.Loyalty.Enabled {
-		go pollChatters(ctx, api, lm, cfg.Loyalty.IntervalSeconds)
-	}
-
-	es := eventsub.New("", hx, eventSubSpecs(broadcasterID, botUser.UserID), b.HandleEvent).Named("bot")
-	go runEventSub(ctx, es, "bot")
+	es := eventsub.New("", hx, eventSubSpecs(broadcasterID, botUser.UserID), b.HandleEvent)
+	go func() {
+		if err := es.Run(ctx); err != nil && ctx.Err() == nil {
+			log().Errorw("eventsub stopped", "err", err)
+		}
+	}()
 
 	log().Infow("starting lightspeed", "channel", cfg.Twitch.Channel, "chatting_as", botUser.Login)
-	if err := b.Run(ctx); err != nil && ctx.Err() == nil {
-		return err
-	}
+	b.Run(ctx)
 	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
 		return cause
 	}
@@ -229,179 +209,5 @@ func eventSubSpecs(broadcasterID, botID string) []eventsub.SubSpec {
 		{Type: "stream.offline", Version: "1", Condition: channel},
 		{Type: "channel.shared_chat.begin", Version: "1", Condition: channel},
 		{Type: "channel.shared_chat.end", Version: "1", Condition: channel},
-	}
-}
-
-// syncStreamState reads the live and shared-chat state from Helix. If the live
-// check fails, the stream is assumed live so viewers keep earning.
-func syncStreamState(ctx context.Context, hx *helix.Client, b *bot.Bot, cfg *config.Config, broadcasterID string) {
-	checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	_, live, err := hx.StreamStartedAt(checkCtx, broadcasterID)
-	if err != nil {
-		log().Warnw("could not check whether the stream is live; assuming it is", "err", err)
-		live = true
-	}
-	b.SetLive(live)
-	if !live {
-		log().Infow("stream is offline; timers and point awards wait for it to go live")
-	}
-	if cfg.Twitch.IgnoreSharedChat {
-		if active, err := hx.SharedChatActive(checkCtx, broadcasterID); err == nil {
-			b.SetSharedChat(active)
-		} else {
-			log().Debugw("could not check shared chat state", "err", err)
-		}
-	}
-}
-
-// watchStreamState re-checks the live state every 3 minutes, catching
-// stream.online/offline events missed while EventSub was down.
-func watchStreamState(ctx context.Context, hx *helix.Client, b *bot.Bot, broadcasterID string) {
-	t := time.NewTicker(3 * time.Minute)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			_, live, err := hx.StreamStartedAt(checkCtx, broadcasterID)
-			cancel()
-			if err == nil {
-				b.SetLive(live)
-			}
-		}
-	}
-}
-
-// runEventSub runs one EventSub session until ctx is cancelled.
-func runEventSub(ctx context.Context, es *eventsub.Client, label string) {
-	if err := es.Run(ctx); err != nil && ctx.Err() == nil {
-		log().Errorw("eventsub stopped", "session", label, "err", err)
-	}
-}
-
-// twitchAPI adapts the Helix client to the bot's interfaces for one channel.
-// actorID is the account that chats and moderates.
-type twitchAPI struct {
-	hx                     *helix.Client
-	broadcasterID, actorID string
-}
-
-func (a twitchAPI) SendChatMessage(ctx context.Context, text string) error {
-	return a.hx.SendChatMessage(ctx, a.broadcasterID, a.actorID, text)
-}
-
-func (a twitchAPI) Delete(ctx context.Context, messageID string) error {
-	return a.hx.DeleteMessage(ctx, a.broadcasterID, a.actorID, messageID)
-}
-
-func (a twitchAPI) Timeout(ctx context.Context, userID string, seconds int, reason string) error {
-	return a.hx.Timeout(ctx, a.broadcasterID, a.actorID, userID, seconds, reason)
-}
-
-func (a twitchAPI) Uptime(ctx context.Context) (time.Duration, bool, error) {
-	started, live, err := a.hx.StreamStartedAt(ctx, a.broadcasterID)
-	if err != nil || !live {
-		return 0, live, err
-	}
-	return time.Since(started), true, nil
-}
-
-func (a twitchAPI) FollowAge(ctx context.Context, userID string) (time.Duration, bool, error) {
-	since, following, err := a.hx.FollowedAt(ctx, a.broadcasterID, userID)
-	if err != nil || !following {
-		return 0, following, err
-	}
-	return time.Since(since), true, nil
-}
-
-func (a twitchAPI) UserID(ctx context.Context, login string) (string, bool, error) {
-	u, err := a.hx.GetUserByLogin(ctx, login)
-	if errors.Is(err, helix.ErrUserNotFound) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	return u.ID, true, nil
-}
-
-func (a twitchAPI) Chatters(ctx context.Context) ([]bot.Chatter, error) {
-	users, err := a.hx.GetChatters(ctx, a.broadcasterID, a.actorID)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]bot.Chatter, len(users))
-	for i, u := range users {
-		out[i] = bot.Chatter{ID: u.ID, Login: u.Login}
-	}
-	return out, nil
-}
-
-func (a twitchAPI) Lookup(ctx context.Context, login string) (bot.ShoutoutTarget, error) {
-	u, err := a.hx.GetUserByLogin(ctx, login)
-	if err != nil {
-		return bot.ShoutoutTarget{}, err
-	}
-	t := bot.ShoutoutTarget{ID: u.ID, Login: u.Login, Name: u.Name}
-	if ch, err := a.hx.GetChannel(ctx, u.ID); err == nil {
-		t.Game, t.Title = ch.Game, ch.Title
-	}
-	return t, nil
-}
-
-func (a twitchAPI) Shoutout(ctx context.Context, toID string) error {
-	return a.hx.Shoutout(ctx, a.broadcasterID, toID, a.actorID)
-}
-
-// pollChatters marks everyone in chat active, so lurkers earn too. It polls at
-// the loyalty interval, at most a minute apart, starting immediately.
-func pollChatters(ctx context.Context, api twitchAPI, lm *loyalty.Manager, intervalSeconds int) {
-	interval := time.Duration(intervalSeconds) * time.Second
-	if interval <= 0 || interval > time.Minute {
-		interval = time.Minute
-	}
-
-	failing := false
-	poll := func() {
-		if !lm.Earning() {
-			return // nobody earns while offline
-		}
-		pollCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-		chatters, err := api.Chatters(pollCtx)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			// Warn once per outage, not every poll.
-			if !failing {
-				log().Warnw("could not list chatters; lurkers won't earn points until this recovers (the bot must be a moderator)", "err", err)
-				failing = true
-			}
-			return
-		}
-		if failing {
-			log().Infow("chatter list available again")
-			failing = false
-		}
-		for _, u := range chatters {
-			lm.MarkActive(u.ID, u.Login)
-		}
-		log().Debugw("marked chatters active", "count", len(chatters))
-	}
-
-	poll()
-	t := time.NewTicker(interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			poll()
-		}
 	}
 }

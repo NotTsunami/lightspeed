@@ -58,12 +58,14 @@ func TestRetryDelay(t *testing.T) {
 	}
 }
 
-// fakeHelix serves handler in place of api.twitch.tv.
-func fakeHelix(t *testing.T, handler http.HandlerFunc) *Client {
+// fakeHelix serves handler in place of api.twitch.tv, for the bot (user "m1")
+// in channel "b1".
+func fakeHelix(t *testing.T, handler http.HandlerFunc) *Channel {
 	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	return New("cid", func() string { return "tok" }, &http.Client{Transport: rewrite{srv.Listener.Addr().String()}})
+	c := New("cid", func() string { return "tok" }, &http.Client{Transport: rewrite{srv.Listener.Addr().String()}})
+	return c.Channel("b1", "m1")
 }
 
 func TestGetChattersFollowsPagination(t *testing.T) {
@@ -74,9 +76,9 @@ func TestGetChattersFollowsPagination(t *testing.T) {
 		}
 		w.Write([]byte(`{"data":[{"user_id":"2","user_login":"b"}],"pagination":{}}`))
 	})
-	users, err := c.GetChatters(context.Background(), "b1", "m1")
+	users, err := c.Chatters(context.Background())
 	if err != nil || len(users) != 2 || users[0].Login != "a" || users[1].ID != "2" {
-		t.Fatalf("GetChatters = %+v, %v", users, err)
+		t.Fatalf("Chatters = %+v, %v", users, err)
 	}
 }
 
@@ -84,7 +86,7 @@ func TestSendChatMessageDropped(t *testing.T) {
 	c := fakeHelix(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte(`{"data":[{"message_id":"","is_sent":false,"drop_reason":{"code":"msg_duplicate","message":"duplicate message"}}]}`))
 	})
-	err := c.SendChatMessage(context.Background(), "b1", "s1", "hi")
+	err := c.SendChatMessage(context.Background(), "hi")
 	if err == nil || !strings.Contains(err.Error(), "msg_duplicate") {
 		t.Fatalf("err = %v, want the drop reason", err)
 	}
@@ -102,13 +104,13 @@ func TestUnexpectedStatusIsAnError(t *testing.T) {
 		}
 	})
 	ctx := context.Background()
-	if err := c.DeleteMessage(ctx, "b", "m", "msg"); err == nil || !strings.Contains(err.Error(), "403") {
+	if err := c.DeleteMessage(ctx, "msg"); err == nil || !strings.Contains(err.Error(), "403") {
 		t.Errorf("DeleteMessage err = %v, want the 403", err)
 	}
 	if err := c.Subscribe(ctx, "stream.online", "1", nil, "s"); err != nil {
 		t.Errorf("Subscribe on 409 = %v, want nil", err)
 	}
-	if _, live, err := c.StreamStartedAt(ctx, "b"); live || err != nil {
+	if _, live, err := c.StreamStartedAt(ctx); live || err != nil {
 		t.Errorf("StreamStartedAt offline = live %v, err %v", live, err)
 	}
 }

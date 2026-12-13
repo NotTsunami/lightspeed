@@ -1,5 +1,6 @@
 // Package helix is a minimal Twitch Helix client covering only what the bot
-// uses.
+// uses. A Client makes the calls that concern no particular channel; its
+// Channel makes the rest, as one account in one channel.
 package helix
 
 import (
@@ -26,6 +27,24 @@ type Client struct {
 	clientID string
 	token    func() string
 	http     *http.Client
+}
+
+// Channel is a Client acting in one channel as one account: the bot, which
+// chats there and moderates it.
+type Channel struct {
+	*Client
+	broadcasterID string
+	userID        string
+}
+
+// Channel binds the client to broadcasterID's channel, acting as userID.
+func (c *Client) Channel(broadcasterID, userID string) *Channel {
+	return &Channel{Client: c, broadcasterID: broadcasterID, userID: userID}
+}
+
+// moderated is the query every moderator-scoped call starts from.
+func (ch *Channel) moderated() url.Values {
+	return url.Values{"broadcaster_id": {ch.broadcasterID}, "moderator_id": {ch.userID}}
 }
 
 // New constructs a Client. tokenFn returns the current access token.
@@ -108,10 +127,6 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("helix %s: %d %s", e.Path, e.Status, e.Body)
 }
 
-// HTTPStatus lets callers tell a refusal (4xx) from an outage without
-// importing this package.
-func (e *APIError) HTTPStatus() int { return e.Status }
-
 func apiError(resp *http.Response) error {
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 	return &APIError{Path: resp.Request.URL.Path, Status: resp.StatusCode, Body: string(bytes.TrimSpace(b))}
@@ -166,35 +181,31 @@ func (c *Client) GetUserByLogin(ctx context.Context, login string) (User, error)
 }
 
 // DeleteMessage removes a chat message. Needs moderator:manage:chat_messages.
-func (c *Client) DeleteMessage(ctx context.Context, broadcasterID, moderatorID, messageID string) error {
-	q := url.Values{
-		"broadcaster_id": {broadcasterID},
-		"moderator_id":   {moderatorID},
-		"message_id":     {messageID},
-	}
-	return c.call(ctx, http.MethodDelete, "/moderation/chat", q, nil, http.StatusNoContent, nil)
+func (ch *Channel) DeleteMessage(ctx context.Context, messageID string) error {
+	q := ch.moderated()
+	q.Set("message_id", messageID)
+	return ch.call(ctx, http.MethodDelete, "/moderation/chat", q, nil, http.StatusNoContent, nil)
 }
 
 // Timeout times a user out. A duration <= 0 is a permanent ban. Needs
 // moderator:manage:banned_users.
-func (c *Client) Timeout(ctx context.Context, broadcasterID, moderatorID, userID string, seconds int, reason string) error {
+func (ch *Channel) Timeout(ctx context.Context, userID string, seconds int, reason string) error {
 	type banData struct {
 		UserID   string `json:"user_id"`
 		Duration int    `json:"duration,omitempty"`
 		Reason   string `json:"reason,omitempty"`
 	}
 	payload := map[string]banData{"data": {UserID: userID, Duration: seconds, Reason: reason}}
-	q := url.Values{"broadcaster_id": {broadcasterID}, "moderator_id": {moderatorID}}
-	return c.call(ctx, http.MethodPost, "/moderation/bans", q, payload, http.StatusOK, nil)
+	return ch.call(ctx, http.MethodPost, "/moderation/bans", ch.moderated(), payload, http.StatusOK, nil)
 }
 
-// FollowedAt returns when userID followed; false when they don't. Needs
-// moderator:read:followers.
-func (c *Client) FollowedAt(ctx context.Context, broadcasterID, userID string) (time.Time, bool, error) {
-	q := url.Values{"broadcaster_id": {broadcasterID}, "user_id": {userID}}
+// FollowedAt returns when userID followed the channel; false when they don't.
+// Needs moderator:read:followers.
+func (ch *Channel) FollowedAt(ctx context.Context, userID string) (time.Time, bool, error) {
+	q := url.Values{"broadcaster_id": {ch.broadcasterID}, "user_id": {userID}}
 	follows, err := data[struct {
 		FollowedAt time.Time `json:"followed_at"`
-	}](ctx, c, http.MethodGet, "/channels/followers", q, nil)
+	}](ctx, ch.Client, http.MethodGet, "/channels/followers", q, nil)
 	if err != nil || len(follows) == 0 {
 		return time.Time{}, false, err
 	}
@@ -203,25 +214,22 @@ func (c *Client) FollowedAt(ctx context.Context, broadcasterID, userID string) (
 
 // StreamStartedAt returns when the current stream went live; false when
 // offline.
-func (c *Client) StreamStartedAt(ctx context.Context, broadcasterID string) (time.Time, bool, error) {
+func (ch *Channel) StreamStartedAt(ctx context.Context) (time.Time, bool, error) {
 	streams, err := data[struct {
 		StartedAt time.Time `json:"started_at"`
-	}](ctx, c, http.MethodGet, "/streams", url.Values{"user_id": {broadcasterID}}, nil)
+	}](ctx, ch.Client, http.MethodGet, "/streams", url.Values{"user_id": {ch.broadcasterID}}, nil)
 	if err != nil || len(streams) == 0 {
 		return time.Time{}, false, err
 	}
 	return streams[0].StartedAt, true, nil
 }
 
-// GetChatters returns everyone in chat, across all pages. Needs
+// Chatters returns everyone in chat, across all pages. Needs
 // moderator:read:chatters.
-func (c *Client) GetChatters(ctx context.Context, broadcasterID, moderatorID string) ([]User, error) {
+func (ch *Channel) Chatters(ctx context.Context) ([]User, error) {
 	var all []User
-	q := url.Values{
-		"broadcaster_id": {broadcasterID},
-		"moderator_id":   {moderatorID},
-		"first":          {"1000"},
-	}
+	q := ch.moderated()
+	q.Set("first", "1000")
 	for {
 		var page struct {
 			Data []struct {
@@ -233,7 +241,7 @@ func (c *Client) GetChatters(ctx context.Context, broadcasterID, moderatorID str
 				Cursor string `json:"cursor"`
 			} `json:"pagination"`
 		}
-		if err := c.call(ctx, http.MethodGet, "/chat/chatters", q, nil, http.StatusOK, &page); err != nil {
+		if err := ch.call(ctx, http.MethodGet, "/chat/chatters", q, nil, http.StatusOK, &page); err != nil {
 			return nil, err
 		}
 		for _, d := range page.Data {
@@ -266,13 +274,13 @@ func (c *Client) Subscribe(ctx context.Context, subType, version string, conditi
 	return apiError(resp)
 }
 
-// SendChatMessage posts to broadcasterID's chat as senderID. A message Twitch
-// accepts but drops (AutoMod, followers-only) is an error with its reason.
-// Needs user:write:chat.
-func (c *Client) SendChatMessage(ctx context.Context, broadcasterID, senderID, message string) error {
+// SendChatMessage posts to the channel's chat. A message Twitch accepts but
+// drops (AutoMod, followers-only) is an error with its reason. Needs
+// user:write:chat.
+func (ch *Channel) SendChatMessage(ctx context.Context, message string) error {
 	body := map[string]string{
-		"broadcaster_id": broadcasterID,
-		"sender_id":      senderID,
+		"broadcaster_id": ch.broadcasterID,
+		"sender_id":      ch.userID,
 		"message":        message,
 	}
 	sent, err := data[struct {
@@ -281,7 +289,7 @@ func (c *Client) SendChatMessage(ctx context.Context, broadcasterID, senderID, m
 			Code    string `json:"code"`
 			Message string `json:"message"`
 		} `json:"drop_reason"`
-	}](ctx, c, http.MethodPost, "/chat/messages", nil, body)
+	}](ctx, ch.Client, http.MethodPost, "/chat/messages", nil, body)
 	switch {
 	case err != nil:
 		return fmt.Errorf("send chat message: %w", err)
@@ -293,37 +301,37 @@ func (c *Client) SendChatMessage(ctx context.Context, broadcasterID, senderID, m
 	return errors.New("message dropped by Twitch")
 }
 
-// Channel is the part of /channels used for shoutouts.
-type Channel struct {
+// ChannelInfo is the part of /channels used for shoutouts.
+type ChannelInfo struct {
 	Game  string `json:"game_name"`
 	Title string `json:"title"`
 }
 
-// GetChannel returns a channel's current or last category and title.
-func (c *Client) GetChannel(ctx context.Context, broadcasterID string) (Channel, error) {
-	channels, err := data[Channel](ctx, c, http.MethodGet, "/channels", url.Values{"broadcaster_id": {broadcasterID}}, nil)
+// GetChannelInfo returns any channel's current or last category and title.
+func (c *Client) GetChannelInfo(ctx context.Context, broadcasterID string) (ChannelInfo, error) {
+	channels, err := data[ChannelInfo](ctx, c, http.MethodGet, "/channels", url.Values{"broadcaster_id": {broadcasterID}}, nil)
 	if err != nil {
-		return Channel{}, err
+		return ChannelInfo{}, err
 	}
 	if len(channels) == 0 {
-		return Channel{}, fmt.Errorf("no channel found for id %s", broadcasterID)
+		return ChannelInfo{}, fmt.Errorf("no channel found for id %s", broadcasterID)
 	}
 	return channels[0], nil
 }
 
-// Shoutout fires Twitch's shoutout card: live only, one per 2 minutes, once
-// per hour per target. Needs moderator:manage:shoutouts.
-func (c *Client) Shoutout(ctx context.Context, fromID, toID, moderatorID string) error {
+// Shoutout fires Twitch's shoutout card for toID: live only, one per 2
+// minutes, once per hour per target. Needs moderator:manage:shoutouts.
+func (ch *Channel) Shoutout(ctx context.Context, toID string) error {
 	q := url.Values{
-		"from_broadcaster_id": {fromID},
+		"from_broadcaster_id": {ch.broadcasterID},
 		"to_broadcaster_id":   {toID},
-		"moderator_id":        {moderatorID},
+		"moderator_id":        {ch.userID},
 	}
-	return c.call(ctx, http.MethodPost, "/chat/shoutouts", q, nil, http.StatusNoContent, nil)
+	return ch.call(ctx, http.MethodPost, "/chat/shoutouts", q, nil, http.StatusNoContent, nil)
 }
 
 // SharedChatActive reports whether the channel is in a shared-chat session.
-func (c *Client) SharedChatActive(ctx context.Context, broadcasterID string) (bool, error) {
-	sessions, err := data[json.RawMessage](ctx, c, http.MethodGet, "/shared_chat/session", url.Values{"broadcaster_id": {broadcasterID}}, nil)
+func (ch *Channel) SharedChatActive(ctx context.Context) (bool, error) {
+	sessions, err := data[json.RawMessage](ctx, ch.Client, http.MethodGet, "/shared_chat/session", url.Values{"broadcaster_id": {ch.broadcasterID}}, nil)
 	return len(sessions) > 0, err
 }

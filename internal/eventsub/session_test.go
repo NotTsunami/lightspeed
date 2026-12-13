@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/NotTsunami/lightspeed/internal/helix"
 )
 
 // fakeSubscriber records Subscribe calls. fail, when set, decides each call's
@@ -44,11 +46,8 @@ func (f *fakeSubscriber) triesOf(subType string) int {
 	return f.tries[subType]
 }
 
-// statusErr is an API error carrying an HTTP status, like helix.APIError.
-type statusErr int
-
-func (e statusErr) Error() string   { return fmt.Sprintf("status %d", int(e)) }
-func (e statusErr) HTTPStatus() int { return int(e) }
+// statusErr is a Helix reply with an unexpected HTTP status.
+func statusErr(status int) error { return &helix.APIError{Status: status} }
 
 var testSpecs = []SubSpec{{Type: "channel.chat.message", Version: "1"}, {Type: "channel.follow", Version: "2"}}
 

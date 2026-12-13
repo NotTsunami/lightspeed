@@ -194,10 +194,6 @@ func (b *Bot) cmdAddPoints(m Message, args []string) {
 // addPointsAll adjusts everyone in chat. Listing chatters is a Helix call, so
 // it runs in the Helix queue.
 func (b *Bot) addPointsAll(m Message, amount int64, cur string) {
-	if b.chatters == nil {
-		b.reply(m, "I can't read who's in chat right now.")
-		return
-	}
 	b.apiJobs.Go("addpoints all", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -215,10 +211,7 @@ func (b *Bot) addPointsAll(m Message, amount int64, cur string) {
 // returns how many it credited. An empty or unavailable chatter list is an
 // error, so the caller can report it instead of crediting nobody.
 func (b *Bot) grantAll(ctx context.Context, amount int64) (credited int64, err error) {
-	if b.chatters == nil {
-		return 0, errors.New("chatter list unavailable")
-	}
-	users, err := b.chatters.Chatters(ctx)
+	users, err := b.tw.Chatters(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -290,17 +283,7 @@ func (b *Bot) expand(cc config.CustomCommand, m Message) string {
 	return out
 }
 
-// RunTimers posts each timer's message on its interval until ctx is cancelled.
-func (b *Bot) RunTimers(ctx context.Context) {
-	if len(b.cfg.Timers) == 0 {
-		return
-	}
-	for _, t := range b.cfg.Timers {
-		go b.runTimer(ctx, t)
-	}
-	<-ctx.Done()
-}
-
+// runTimer posts one timer's message on its interval while the stream is live.
 func (b *Bot) runTimer(ctx context.Context, t config.TimerConfig) {
 	ticker := time.NewTicker(time.Duration(t.IntervalSeconds) * time.Second)
 	defer ticker.Stop()

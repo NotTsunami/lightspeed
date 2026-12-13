@@ -178,7 +178,7 @@ func (b *Bot) resolveFollowerThrottled(userID string) bool {
 // resolveFollower looks up a chatter's follow status in the background,
 // throttled per user.
 func (b *Bot) resolveFollower(userID, login string) {
-	if b.info == nil || userID == "" {
+	if userID == "" {
 		return
 	}
 	if !b.resolveFollowerThrottled(userID) {
@@ -188,7 +188,7 @@ func (b *Bot) resolveFollower(userID, login string) {
 	b.apiJobs.Go("follower check", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_, isFollower, err := b.info.FollowAge(ctx, userID)
+		_, isFollower, err := b.tw.FollowedAt(ctx, userID)
 		if err != nil {
 			// The failure marker stays, so retries wait out the backoff.
 			log().Debugw("follower check failed", "user", login, "err", err)

@@ -2,40 +2,13 @@ package bot
 
 import (
 	"context"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/NotTsunami/lightspeed/internal/config"
-	"github.com/NotTsunami/lightspeed/internal/loyalty"
-	"github.com/NotTsunami/lightspeed/internal/store"
+	"github.com/NotTsunami/lightspeed/internal/helix"
 )
-
-// fakeChatters is a ChatterLister stub for bulk-grant tests.
-type fakeChatters struct {
-	users []Chatter
-	err   error
-}
-
-func (f fakeChatters) Chatters(context.Context) ([]Chatter, error) { return f.users, f.err }
-
-// newTestBot builds a Bot with only the fields the pure-logic helpers use (no
-// chat sender or store).
-func newTestBot(cfg *config.Config) *Bot {
-	return &Bot{
-		cfg:           cfg,
-		custom:        customByName(cfg.Commands.Custom),
-		outbound:      make(chan string, 16),
-		lastCmd:       newCooldowns(),
-		gambleCD:      newCooldowns(),
-		duelCD:        newCooldowns(),
-		customCD:      newCooldowns(),
-		warnCD:        newCooldowns(),
-		duels:         make(map[string]*pendingDuel),
-		followChecked: make(map[string]followCheck),
-	}
-}
 
 // TestBuiltinCommandsMatchHandlers keeps config.BuiltinCommands and the
 // handlers in step.
@@ -77,10 +50,10 @@ func TestFormatDuration(t *testing.T) {
 // TestSweepReclaimsStaleEntries drops entries past their window and keeps the
 // rest.
 func TestSweepReclaimsStaleEntries(t *testing.T) {
-	cfg := &config.Config{}
-	cfg.Gamble.CooldownSeconds = 10
-	cfg.Duel.CooldownSeconds = 30
-	b := newTestBot(cfg)
+	b, _, _ := newBot(t, func(c *config.Config) {
+		c.Gamble.CooldownSeconds = 10
+		c.Duel.CooldownSeconds = 30
+	})
 
 	now := time.Now()
 	b.lastCmd.last["fresh"] = now.Add(-500 * time.Millisecond) // < 1s window: keep
@@ -121,9 +94,9 @@ func TestSweepReclaimsStaleEntries(t *testing.T) {
 // TestSweepCustomDropsUnknownCommands removes cooldown entries for custom
 // commands that no longer exist in config.
 func TestSweepCustomDropsUnknownCommands(t *testing.T) {
-	cfg := &config.Config{}
-	cfg.Commands.Custom = []config.CustomCommand{{Name: "discord", CooldownSeconds: 30, Response: "x"}}
-	b := newTestBot(cfg)
+	b, _, _ := newBot(t, func(c *config.Config) {
+		c.Commands.Custom = []config.CustomCommand{{Name: "discord", CooldownSeconds: 30, Response: "x"}}
+	})
 
 	now := time.Now()
 	b.customCD.last["discord"] = now.Add(-5 * time.Second) // active, known: keep
@@ -141,7 +114,7 @@ func TestSweepCustomDropsUnknownCommands(t *testing.T) {
 // TestResolveFollowerThrottle: failures retry after a backoff, successes last
 // the recheck TTL.
 func TestResolveFollowerThrottle(t *testing.T) {
-	b := newTestBot(&config.Config{})
+	b, _, _ := newBot(t, nil)
 
 	if !b.resolveFollowerThrottled("u1") {
 		t.Fatal("first lookup should be allowed")
@@ -197,23 +170,11 @@ func TestDeping(t *testing.T) {
 // TestGrantAll credits everyone present except blocked logins, and errors on an
 // empty or unavailable chatter list.
 func TestGrantAll(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	defer st.Close()
-
-	cfg := &config.Config{}
-	cfg.Loyalty.CurrencyName = "points"
-	b := &Bot{
-		cfg:     cfg,
-		store:   st,
-		loyalty: loyalty.New(st, cfg.Loyalty),
-		chatters: fakeChatters{users: []Chatter{
-			{ID: "1", Login: "alice"},
-			{ID: "2", Login: "bob"},
-			{ID: "3", Login: "nightbot"}, // a DefaultBlockedBot: excluded
-		}},
+	b, st, tw := newBot(t, nil)
+	tw.chatters = []helix.User{
+		{ID: "1", Login: "alice"},
+		{ID: "2", Login: "bob"},
+		{ID: "3", Login: "nightbot"}, // a DefaultBlockedBot: excluded
 	}
 
 	credited, err := b.grantAll(context.Background(), 150_000)
@@ -230,50 +191,37 @@ func TestGrantAll(t *testing.T) {
 		t.Errorf("blocked bot points = %d, want 0", got)
 	}
 
-	// An empty list is an error, so the caller can refund.
-	b.chatters = fakeChatters{users: nil}
+	// An empty list is an error, so the caller can say so.
+	tw.set(func(f *fakeTwitch) { f.chatters = nil })
 	if _, err := b.grantAll(context.Background(), 1); err == nil {
 		t.Error("grantAll on an empty chatter list should error")
-	}
-}
-
-func recvOut(ch chan string) (string, bool) {
-	select {
-	case m := <-ch:
-		return m, true
-	default:
-		return "", false
 	}
 }
 
 // TestAnnounce expands placeholders and honors the enabled flag and blank
 // templates.
 func TestAnnounce(t *testing.T) {
-	cfg := &config.Config{}
-	cfg.Twitch.Channel = "chan"
-	cfg.Events.Enabled = true
-	b := newTestBot(cfg)
+	b, _, _ := newBot(t, func(c *config.Config) {
+		c.Twitch.Channel = "chan"
+		c.Events.Enabled = true
+	})
 
 	b.announce("welcome {user} to {channel}!", "{user}", "Bob")
-	msg, ok := recvOut(b.outbound)
-	if !ok {
-		t.Fatal("expected a queued announcement")
-	}
-	if want := "welcome Bob to chan!"; msg != want {
-		t.Errorf("announce text = %q, want %q", msg, want)
+	if got := queued(b); len(got) != 1 || got[0] != "welcome Bob to chan!" {
+		t.Errorf("announced %q, want one line welcoming Bob to chan", got)
 	}
 
 	// Blank template: silenced for that event.
 	b.announce("", "{user}", "Bob")
-	if _, ok := recvOut(b.outbound); ok {
-		t.Error("blank template should not enqueue a message")
+	if got := queued(b); len(got) != 0 {
+		t.Errorf("blank template queued %q", got)
 	}
 
 	// Master switch off: nothing announced.
 	b.cfg.Events.Enabled = false
 	b.announce("welcome {user}", "{user}", "Bob")
-	if _, ok := recvOut(b.outbound); ok {
-		t.Error("disabled events should not enqueue a message")
+	if got := queued(b); len(got) != 0 {
+		t.Errorf("disabled events queued %q", got)
 	}
 }
 
@@ -338,17 +286,10 @@ func TestSanitizeOutbound(t *testing.T) {
 // TestSayGuardsEveryPart: a long line split at a space can't leave a '/' or
 // '.' at the start of a later part, and no part goes over the limit.
 func TestSayGuardsEveryPart(t *testing.T) {
-	b := newTestBot(&config.Config{})
+	b, _, _ := newBot(t, nil)
 	head := strings.Repeat("a", maxChatRunes-2)
 	b.say(head + " /ban victim")
-	var parts []string
-	for {
-		p, ok := recvOut(b.outbound)
-		if !ok {
-			break
-		}
-		parts = append(parts, p)
-	}
+	parts := queued(b)
 	if len(parts) != 2 {
 		t.Fatalf("got %d parts, want 2: %q", len(parts), parts)
 	}

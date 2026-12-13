@@ -3,98 +3,17 @@ package bot
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/NotTsunami/lightspeed/internal/config"
 	"github.com/NotTsunami/lightspeed/internal/eventsub"
-	"github.com/NotTsunami/lightspeed/internal/filters"
-	"github.com/NotTsunami/lightspeed/internal/loyalty"
 	"github.com/NotTsunami/lightspeed/internal/store"
 )
 
-type fakeShoutouts struct {
-	mu     sync.Mutex
-	native []string
-}
-
-func (f *fakeShoutouts) Lookup(_ context.Context, login string) (ShoutoutTarget, error) {
-	return ShoutoutTarget{ID: "id-" + login, Login: login, Name: strings.ToUpper(login[:1]) + login[1:], Game: "Celeste"}, nil
-}
-
-func (f *fakeShoutouts) Shoutout(_ context.Context, toID string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.native = append(f.native, toID)
-	return nil
-}
-
-func (f *fakeShoutouts) nativeCalls() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]string(nil), f.native...)
-}
-
-// pipelineBot builds a real Bot (store, loyalty, filters) whose outbound queue
-// the test reads directly instead of running the sender.
-func pipelineBot(t *testing.T, mutate func(*config.Config)) (*Bot, *store.Store, *fakeShoutouts) {
-	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "bot.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-
-	cfg := &config.Config{}
-	cfg.Twitch.Channel = "mychannel"
-	cfg.Commands.Prefix = "!"
-	cfg.Loyalty = config.LoyaltyConfig{Enabled: true, CurrencyName: "points"}
-	cfg.Shoutout = config.ShoutoutConfig{Enabled: true, Native: true, AutoOnRaid: true, MinRaidViewers: 5, Message: config.DefaultShoutoutMessage}
-	if mutate != nil {
-		mutate(cfg)
-	}
-	so := &fakeShoutouts{}
-	b := New(cfg, st, filters.New(cfg.Filters), loyalty.New(st, cfg.Loyalty), Deps{
-		Shoutouts:     so,
-		BroadcasterID: "100",
-		BotID:         "999",
-	})
-	return b, st, so
-}
-
-func chatEvent(userID, login, text string, badges map[string]int) eventsub.Event {
-	return eventsub.Event{
-		Type: "channel.chat.message", BroadcasterID: "100", MessageID: "m-" + text,
-		UserID: userID, UserLogin: login, UserName: login, Message: text, Badges: badges,
-	}
-}
-
-// nextLine waits for the next queued outbound chat line.
-func nextLine(t *testing.T, b *Bot) string {
-	t.Helper()
-	select {
-	case m := <-b.outbound:
-		return m
-	case <-time.After(3 * time.Second):
-		t.Fatal("no chat line was sent")
-		return ""
-	}
-}
-
-func noLine(t *testing.T, b *Bot) {
-	t.Helper()
-	select {
-	case m := <-b.outbound:
-		t.Fatalf("unexpected chat line %q", m)
-	case <-time.After(150 * time.Millisecond):
-	}
-}
-
 func TestChatEventRunsCommands(t *testing.T) {
-	b, st, _ := pipelineBot(t, nil)
+	b, st, _ := newBot(t, nil)
 
 	b.HandleEvent(chatEvent("7", "viewer", "!ping", nil))
 	if got := nextLine(t, b); got != "@viewer pong! ⚡" {
@@ -110,7 +29,7 @@ func TestChatEventRunsCommands(t *testing.T) {
 }
 
 func TestSharedChatGate(t *testing.T) {
-	b, st, _ := pipelineBot(t, func(c *config.Config) { c.Twitch.IgnoreSharedChat = true })
+	b, st, _ := newBot(t, func(c *config.Config) { c.Twitch.IgnoreSharedChat = true })
 	b.SetSharedChat(true)
 
 	b.HandleEvent(chatEvent("7", "viewer", "!ping", nil))
@@ -134,7 +53,7 @@ func TestSharedChatGate(t *testing.T) {
 }
 
 func TestStatsCommand(t *testing.T) {
-	b, st, _ := pipelineBot(t, nil)
+	b, st, _ := newBot(t, nil)
 	st.AddPoints("7", "viewer", 5000)
 	for _, won := range []bool{true, false, true, true} {
 		st.TryWager("7", "viewer", 1000)
@@ -160,7 +79,7 @@ func TestStatsCommand(t *testing.T) {
 }
 
 func TestShoutoutCommand(t *testing.T) {
-	b, _, so := pipelineBot(t, nil)
+	b, _, tw := newBot(t, nil)
 	mod := map[string]int{"moderator": 1}
 
 	// Viewers can't use it.
@@ -173,7 +92,7 @@ func TestShoutoutCommand(t *testing.T) {
 		t.Fatalf("shoutout line = %q", got)
 	}
 	time.Sleep(50 * time.Millisecond)
-	if calls := so.nativeCalls(); len(calls) != 0 {
+	if calls := tw.shoutoutCalls(); len(calls) != 0 {
 		t.Fatalf("native shoutout fired while offline: %v", calls)
 	}
 
@@ -181,17 +100,14 @@ func TestShoutoutCommand(t *testing.T) {
 	b.SetLive(true)
 	b.HandleEvent(chatEvent("5", "amod", "!shoutout pal", mod))
 	nextLine(t, b)
-	deadline := time.Now().Add(2 * time.Second)
-	for len(so.nativeCalls()) == 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if calls := so.nativeCalls(); len(calls) != 1 || calls[0] != "id-pal" {
+	eventually(t, "the native shoutout", func() bool { return len(tw.shoutoutCalls()) > 0 })
+	if calls := tw.shoutoutCalls(); len(calls) != 1 || calls[0] != "id-pal" {
 		t.Fatalf("native calls = %v", calls)
 	}
 }
 
 func TestRaidAutoShoutout(t *testing.T) {
-	b, _, _ := pipelineBot(t, nil) // events announcements off; min raid viewers 5
+	b, _, _ := newBot(t, nil) // events announcements off; min raid viewers 5
 
 	b.HandleEvent(eventsub.Event{Type: "channel.raid", FromBroadcasterLogin: "tiny", Viewers: 2})
 	noLine(t, b)
@@ -203,7 +119,7 @@ func TestRaidAutoShoutout(t *testing.T) {
 }
 
 func TestStreamOnlineOffline(t *testing.T) {
-	b, _, _ := pipelineBot(t, nil)
+	b, _, _ := newBot(t, nil)
 	if b.Live() || b.loyalty.Earning() {
 		t.Fatal("should start offline and not earning")
 	}
@@ -229,7 +145,7 @@ func TestCommafy(t *testing.T) {
 }
 
 func TestWatchtimeCommand(t *testing.T) {
-	b, st, _ := pipelineBot(t, nil)
+	b, st, _ := newBot(t, nil)
 
 	b.HandleEvent(chatEvent("7", "viewer", "!watchtime", nil))
 	if got := nextLine(t, b); !strings.Contains(got, "haven't been credited any watch time") {
@@ -259,7 +175,7 @@ func TestWatchtimeCommand(t *testing.T) {
 // silent for viewers, a disabled module's commands don't run, and !commands
 // advertises only what can run.
 func TestDispatchGates(t *testing.T) {
-	b, st, _ := pipelineBot(t, func(c *config.Config) {
+	b, st, _ := newBot(t, func(c *config.Config) {
 		c.Commands.Disabled = []string{"followage"}
 	})
 	st.AddPoints("1", "target", 10)
@@ -312,31 +228,10 @@ func TestDispatchGates(t *testing.T) {
 	}
 }
 
-// fakeInfo is a ChannelInfo stub: follows maps user ID to follow age, and ids
-// maps login to user ID (a missing login is "no such user").
-type fakeInfo struct {
-	follows map[string]time.Duration
-	ids     map[string]string
-}
-
-func (f fakeInfo) Uptime(context.Context) (time.Duration, bool, error) { return 0, false, nil }
-
-func (f fakeInfo) FollowAge(_ context.Context, userID string) (time.Duration, bool, error) {
-	d, ok := f.follows[userID]
-	return d, ok, nil
-}
-
-func (f fakeInfo) UserID(_ context.Context, login string) (string, bool, error) {
-	id, ok := f.ids[login]
-	return id, ok, nil
-}
-
 func TestFollowageCommand(t *testing.T) {
-	b, _, _ := pipelineBot(t, nil)
-	b.info = fakeInfo{
-		follows: map[string]time.Duration{"7": 49 * time.Hour, "42": 2 * time.Hour},
-		ids:     map[string]string{"pal": "42", "lurker": "43"},
-	}
+	b, _, tw := newBot(t, nil)
+	tw.follows = map[string]time.Duration{"7": 49*time.Hour + time.Minute, "42": 2*time.Hour + time.Minute}
+	tw.ids = map[string]string{"pal": "42", "lurker": "43"}
 	run := func(userID, login, text string) string {
 		t.Helper()
 		b.lastCmd = newCooldowns()
@@ -368,7 +263,7 @@ func TestFollowageCommand(t *testing.T) {
 // TestWarnRepliesThrottled: a chatter spamming filtered words gets one warning
 // per window, not one per message; other chatters still get theirs.
 func TestWarnRepliesThrottled(t *testing.T) {
-	b, _, _ := pipelineBot(t, func(c *config.Config) {
+	b, _, _ := newBot(t, func(c *config.Config) {
 		c.Filters = config.FiltersConfig{Enabled: true, ProfanityAction: "warn", BlockedWords: []string{"badword"}}
 	})
 	for i := range 5 {
@@ -390,7 +285,7 @@ func TestWarnRepliesThrottled(t *testing.T) {
 // TestLeadModeratorIsPrivileged: a lead moderator's badge replaces the
 // moderator badge, and must carry the same rights.
 func TestLeadModeratorIsPrivileged(t *testing.T) {
-	b, st, _ := pipelineBot(t, func(c *config.Config) {
+	b, st, _ := newBot(t, func(c *config.Config) {
 		c.Filters = config.FiltersConfig{Enabled: true, ProfanityAction: "warn", BlockedWords: []string{"badword"}}
 	})
 	lead := map[string]int{"lead_moderator": 1}
@@ -408,8 +303,8 @@ func TestLeadModeratorIsPrivileged(t *testing.T) {
 // TestCommandsDoNotEchoArbitraryText: an argument that can't be a Twitch
 // login is never repeated back into chat by the (modded) bot.
 func TestCommandsDoNotEchoArbitraryText(t *testing.T) {
-	b, st, _ := pipelineBot(t, nil)
-	b.info = fakeInfo{}
+	b, st, tw := newBot(t, nil)
+	tw.ids = map[string]string{}
 	st.AddPoints("7", "viewer", 100)
 	mod := map[string]int{"moderator": 1}
 	const junk = "https://evil.example/free-bits"
@@ -458,7 +353,7 @@ func notice(kind string, mutate func(*eventsub.Event)) eventsub.Event {
 // TestSubNotices: subs, resubs and gifts arrive as chat notices on the bot's
 // own login. Each is announced once and recorded for the sub multiplier.
 func TestSubNotices(t *testing.T) {
-	b, st, _ := pipelineBot(t, func(c *config.Config) {
+	b, st, _ := newBot(t, func(c *config.Config) {
 		c.Events = config.EventsConfig{Enabled: true,
 			SubMessage: "sub {user}", ResubMessage: "resub {user} {months}", GiftSubMessage: "gift {user} {count}"}
 	})
@@ -515,7 +410,7 @@ func TestSubNotices(t *testing.T) {
 // TestSubStatusFollowsChatBadge: once a subscriber chats without the badge,
 // they stop earning the multiplier.
 func TestSubStatusFollowsChatBadge(t *testing.T) {
-	b, st, _ := pipelineBot(t, nil)
+	b, st, _ := newBot(t, nil)
 	b.HandleEvent(notice("sub", nil))
 	b.HandleEvent(chatEvent("7", "viewer", "hi", map[string]int{"subscriber": 3}))
 	if !st.Get("7", "").IsSub {
@@ -538,7 +433,7 @@ func follow(id, login string) eventsub.Event {
 // TestFollowAlerts: one thank-you per viewer, and a wave of follows can't
 // flood chat.
 func TestFollowAlerts(t *testing.T) {
-	b, st, _ := pipelineBot(t, func(c *config.Config) {
+	b, st, _ := newBot(t, func(c *config.Config) {
 		c.Events = config.EventsConfig{Enabled: true, FollowMessage: "thanks {user}"}
 	})
 
@@ -558,13 +453,7 @@ func TestFollowAlerts(t *testing.T) {
 	for i := range 50 {
 		b.HandleEvent(follow(fmt.Sprint("bot", i), fmt.Sprint("followbot", i)))
 	}
-	lines := 0
-	for {
-		if _, ok := recvOut(b.outbound); !ok {
-			break
-		}
-		lines++
-	}
+	lines := len(queued(b))
 	if want := followAlertBurst - 1; lines != want { // one was used above
 		t.Fatalf("50 follows in a minute produced %d lines, want %d", lines, want)
 	}
@@ -582,36 +471,13 @@ func TestFollowAlerts(t *testing.T) {
 	}
 }
 
-// sentLines is a ChatSender that records what was sent.
-type sentLines struct {
-	mu    sync.Mutex
-	lines []string
-}
-
-func (s *sentLines) SendChatMessage(_ context.Context, text string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.lines = append(s.lines, text)
-	return nil
-}
-
 // TestOwnerAccountBot: when the bot runs on the channel owner's account, the
 // owner's commands still work, and the bot's replies coming back as chat
 // events are not treated as the owner typing.
 func TestOwnerAccountBot(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "bot.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-	cfg := &config.Config{}
-	cfg.Twitch.Channel = "streamer"
-	cfg.Commands.Prefix = "!"
-	// A reply that would run a command again if the bot read it as chat.
-	cfg.Commands.Custom = []config.CustomCommand{{Name: "loop", Response: "!loop"}}
-	chat := &sentLines{}
-	b := New(cfg, st, filters.New(cfg.Filters), loyalty.New(st, cfg.Loyalty, "streamer"), Deps{
-		Chat: chat, BroadcasterID: "100", BotID: "100",
+	b, _, _ := newBotAs(t, Account{ID: testChannelID, Login: "streamer"}, func(c *config.Config) {
+		// A reply that would run a command again if the bot read it as chat.
+		c.Commands.Custom = []config.CustomCommand{{Name: "loop", Response: "!loop"}}
 	})
 	owner := map[string]int{"broadcaster": 1}
 
@@ -635,7 +501,7 @@ func TestOwnerAccountBot(t *testing.T) {
 
 // The bot's own messages set its chat rate limit from its badges.
 func TestSendRateFollowsOwnBadges(t *testing.T) {
-	b, _, _ := pipelineBot(t, nil)
+	b, _, _ := newBot(t, nil)
 	if got := b.sendBurst(); got != sendBurstRegular {
 		t.Fatalf("before any own message: burst %d, want %d", got, sendBurstRegular)
 	}

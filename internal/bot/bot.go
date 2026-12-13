@@ -4,6 +4,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime/debug"
 	"strings"
@@ -15,48 +16,41 @@ import (
 
 	"github.com/NotTsunami/lightspeed/internal/config"
 	"github.com/NotTsunami/lightspeed/internal/filters"
+	"github.com/NotTsunami/lightspeed/internal/helix"
 	"github.com/NotTsunami/lightspeed/internal/loyalty"
 	"github.com/NotTsunami/lightspeed/internal/store"
 )
 
 func log() *zap.SugaredLogger { return zap.S().Named("bot") }
 
-// Moderator deletes messages and times users out. Optional.
-type Moderator interface {
-	Delete(ctx context.Context, messageID string) error
+// Twitch is everything the bot asks of Twitch, as its own account in its
+// channel. *helix.Channel implements it.
+type Twitch interface {
+	SendChatMessage(ctx context.Context, text string) error
+	DeleteMessage(ctx context.Context, messageID string) error
 	Timeout(ctx context.Context, userID string, seconds int, reason string) error
+	StreamStartedAt(ctx context.Context) (started time.Time, live bool, err error)
+	SharedChatActive(ctx context.Context) (bool, error)
+	FollowedAt(ctx context.Context, userID string) (since time.Time, following bool, err error)
+	Chatters(ctx context.Context) ([]helix.User, error)
+	GetUserByLogin(ctx context.Context, login string) (helix.User, error)
+	GetChannelInfo(ctx context.Context, broadcasterID string) (helix.ChannelInfo, error)
+	Shoutout(ctx context.Context, toID string) error
 }
 
-// ChannelInfo answers !uptime and !followage and feeds the follower bonus.
-// Optional; without it those commands stay silent.
-type ChannelInfo interface {
-	Uptime(ctx context.Context) (dur time.Duration, live bool, err error)
-	FollowAge(ctx context.Context, userID string) (dur time.Duration, following bool, err error)
-	UserID(ctx context.Context, login string) (id string, found bool, err error)
-}
-
-// ChatterLister lists everyone in chat, lurkers included. Optional.
-type ChatterLister interface {
-	Chatters(ctx context.Context) ([]Chatter, error)
-}
-
-// Chatter is a viewer present in chat.
-type Chatter struct {
+// Account is the Twitch account the bot chats as.
+type Account struct {
 	ID    string
 	Login string
 }
 
 // Bot is the running chatbot.
 type Bot struct {
-	cfg       *config.Config
-	chat      ChatSender
-	store     *store.Store
-	filters   *filters.Engine
-	loyalty   *loyalty.Manager
-	mod       Moderator
-	info      ChannelInfo
-	chatters  ChatterLister
-	shoutouts Shoutouts
+	cfg     *config.Config
+	tw      Twitch
+	store   *store.Store
+	filters *filters.Engine
+	loyalty *loyalty.Manager
 
 	broadcasterID string
 	botID         string // the bot's own messages are ignored
@@ -101,32 +95,17 @@ type Bot struct {
 	lbAt   time.Time
 }
 
-// Deps are the Bot's collaborators. Only Chat is required.
-type Deps struct {
-	Chat      ChatSender
-	Moderator Moderator
-	Info      ChannelInfo
-	Chatters  ChatterLister
-	Shoutouts Shoutouts
-
-	BroadcasterID string
-	BotID         string
-}
-
-// New constructs a Bot. Call Run, then feed events to HandleEvent.
-func New(cfg *config.Config, st *store.Store, fe *filters.Engine, lm *loyalty.Manager, d Deps) *Bot {
+// New constructs a Bot for broadcasterID's channel, chatting as bot. Call Run,
+// and feed events to HandleEvent.
+func New(cfg *config.Config, st *store.Store, tw Twitch, broadcasterID string, bot Account) *Bot {
 	b := &Bot{
 		cfg:           cfg,
-		chat:          d.Chat,
+		tw:            tw,
 		store:         st,
-		filters:       fe,
-		loyalty:       lm,
-		mod:           d.Moderator,
-		info:          d.Info,
-		chatters:      d.Chatters,
-		shoutouts:     d.Shoutouts,
-		broadcasterID: d.BroadcasterID,
-		botID:         d.BotID,
+		filters:       filters.New(cfg.Filters),
+		loyalty:       loyalty.New(st, cfg.Loyalty, bot.Login), // the bot never earns its own points
+		broadcasterID: broadcasterID,
+		botID:         bot.ID,
 		custom:        customByName(cfg.Commands.Custom),
 		outbound:      make(chan string, 256),
 		lastCmd:       newCooldowns(),
@@ -139,13 +118,11 @@ func New(cfg *config.Config, st *store.Store, fe *filters.Engine, lm *loyalty.Ma
 		dbJobs:        newLimiter("database", 4, 64),
 		apiJobs:       newLimiter("helix", 8, 128),
 	}
-	if d.BotID != "" && d.BotID == d.BroadcasterID {
+	if bot.ID == broadcasterID {
 		b.ownSent = newCooldowns()
 		b.elevated.Store(true)
 	}
-	if lm != nil {
-		lm.SetLiveCheck(b.Live)
-	}
+	b.loyalty.SetLiveCheck(b.Live)
 	return b
 }
 
@@ -157,11 +134,20 @@ func customByName(cmds []config.CustomCommand) map[string]config.CustomCommand {
 	return m
 }
 
-// Run sends queued chat and runs the janitor until ctx is cancelled.
-func (b *Bot) Run(ctx context.Context) error {
+// Run reads the stream's state, starts the periodic work (point awards, the
+// chatter poll, timers) and sends queued chat until ctx is cancelled.
+func (b *Bot) Run(ctx context.Context) {
+	b.syncStreamState(ctx)
+	go b.watchStreamState(ctx)
+	go b.loyalty.Run(ctx)
+	if b.cfg.Loyalty.Enabled {
+		go b.pollChatters(ctx)
+	}
+	for _, t := range b.cfg.Timers {
+		go b.runTimer(ctx, t)
+	}
 	go b.runJanitor(ctx)
 	b.runSender(ctx)
-	return nil
 }
 
 // Twitch allows 100 messages per 30 seconds from an account that is the
@@ -242,16 +228,13 @@ func (b *Bot) runSender(ctx context.Context) {
 }
 
 func (b *Bot) send(ctx context.Context, text string) {
-	if b.chat == nil {
-		return
-	}
 	if b.ownSent != nil {
 		// Before sending: the event can arrive ahead of the API's reply.
 		b.ownSent.mark(ownKey(text), time.Now())
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := b.chat.SendChatMessage(sendCtx, text); err != nil && ctx.Err() == nil {
+	if err := b.tw.SendChatMessage(sendCtx, text); err != nil && ctx.Err() == nil {
 		log().Warnw("could not send chat message", "err", err, "text", truncate(text, 80))
 	}
 }
@@ -348,11 +331,11 @@ func (b *Bot) applyModeration(m Message, res filters.Result) {
 	// Helix calls run async: messages are handled one at a time.
 	case filters.ActionTimeout:
 		go b.moderate("timeout", m.User.Name, func(ctx context.Context) error {
-			return b.mod.Timeout(ctx, m.User.ID, res.TimeoutSeconds, res.Reason)
+			return b.tw.Timeout(ctx, m.User.ID, res.TimeoutSeconds, res.Reason)
 		})
 	case filters.ActionDelete:
 		go b.moderate("delete", m.User.Name, func(ctx context.Context) error {
-			return b.mod.Delete(ctx, m.ID)
+			return b.tw.DeleteMessage(ctx, m.ID)
 		})
 	}
 }
@@ -360,9 +343,6 @@ func (b *Bot) applyModeration(m Message, res filters.Result) {
 // moderate runs a moderation call and logs a failure, usually a 403 because
 // the bot isn't a moderator.
 func (b *Bot) moderate(action, user string, call func(context.Context) error) {
-	if b.mod == nil {
-		return
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := call(ctx); err != nil {
@@ -513,13 +493,10 @@ func sanitizeOutbound(text string) string {
 }
 
 func (b *Bot) cmdUptime(m Message) {
-	if b.info == nil {
-		return
-	}
 	b.apiJobs.Go("uptime", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		dur, live, err := b.info.Uptime(ctx)
+		started, live, err := b.tw.StreamStartedAt(ctx)
 		if err != nil {
 			log().Debugw("uptime lookup failed", "err", err)
 			return
@@ -528,16 +505,13 @@ func (b *Bot) cmdUptime(m Message) {
 			b.say(b.cfg.Twitch.Channel + " is offline.")
 			return
 		}
-		b.reply(m, "the stream has been live for "+formatDuration(dur)+".")
+		b.reply(m, "the stream has been live for "+formatDuration(time.Since(started))+".")
 	})
 }
 
 // cmdFollowage handles `!followage [@user]`. The target is looked up through
 // Helix, so it works for anyone, not only chatters the bot has seen.
 func (b *Bot) cmdFollowage(m Message, args []string) {
-	if b.info == nil {
-		return
-	}
 	target, ok := otherLogin(m, args)
 	if !ok {
 		b.reply(m, notAUsername)
@@ -548,22 +522,23 @@ func (b *Bot) cmdFollowage(m Message, args []string) {
 		defer cancel()
 		userID := m.User.ID
 		if target != "" {
-			id, found, err := b.info.UserID(ctx, target)
+			u, err := b.tw.GetUserByLogin(ctx, target)
+			if errors.Is(err, helix.ErrUserNotFound) {
+				b.reply(m, "I couldn't find a user called "+target+".")
+				return
+			}
 			if err != nil {
 				log().Debugw("followage user lookup failed", "login", target, "err", err)
 				return
 			}
-			if !found {
-				b.reply(m, "I couldn't find a user called "+target+".")
-				return
-			}
-			userID = id
+			userID = u.ID
 		}
-		dur, following, err := b.info.FollowAge(ctx, userID)
+		since, following, err := b.tw.FollowedAt(ctx, userID)
 		if err != nil {
 			log().Debugw("followage lookup failed", "user", m.User.Name, "target", target, "err", err)
 			return
 		}
+		dur := time.Since(since)
 		switch {
 		case target == "" && !following:
 			b.reply(m, "you're not following the channel yet.")

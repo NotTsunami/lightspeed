@@ -51,7 +51,7 @@ func TestLimiterBoundsWork(t *testing.T) {
 }
 
 func TestLeaderboardSpamPostsOnce(t *testing.T) {
-	b, st, _ := pipelineBot(t, nil)
+	b, st, _ := newBot(t, nil)
 	st.AddPoints("1", "alice", 500)
 	st.AddPoints("2", "bob", 300)
 

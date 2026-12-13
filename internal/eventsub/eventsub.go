@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -16,6 +17,8 @@ import (
 
 	"github.com/coder/websocket"
 	"go.uber.org/zap"
+
+	"github.com/NotTsunami/lightspeed/internal/helix"
 )
 
 // DefaultURL is Twitch's EventSub WebSocket endpoint.
@@ -98,12 +101,6 @@ func New(url string, subscriber Subscriber, specs []SubSpec, handler Handler) *C
 		log:        zap.S().Named("eventsub"),
 		seen:       dedupe{ttl: dedupeTTL},
 	}
-}
-
-// Named labels the client's log lines with a session name.
-func (c *Client) Named(name string) *Client {
-	c.log = zap.S().Named("eventsub").With("session", name)
-	return c
 }
 
 // Reconnect backoff after a drop.
@@ -436,12 +433,11 @@ func (c *Client) registerSubs(ctx context.Context, sessionID string) error {
 // refused reports whether a subscribe error is Twitch saying no (a 4xx other
 // than a rate limit), as opposed to the request or Twitch's API failing.
 func refused(err error) bool {
-	var withStatus interface{ HTTPStatus() int }
-	if !errors.As(err, &withStatus) {
+	var apiErr *helix.APIError
+	if !errors.As(err, &apiErr) {
 		return false
 	}
-	status := withStatus.HTTPStatus()
-	return status >= 400 && status < 500 && status != 429
+	return apiErr.Status >= 400 && apiErr.Status < 500 && apiErr.Status != http.StatusTooManyRequests
 }
 
 func specTypes(specs []SubSpec) string {
