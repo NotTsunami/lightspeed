@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -383,6 +384,31 @@ func TestSetFollowerReportsPrevious(t *testing.T) {
 	if !st.SetFollower("u", "viewer", true) {
 		t.Fatal("a repeat follow was not reported as already following")
 	}
+}
+
+// TestPathWithURICharacters: the database opens at the path given, even when
+// the path holds characters that mean something in a SQLite URI.
+func TestPathWithURICharacters(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "my #1 bot 100%")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "viewers.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("open %q: %v", path, err)
+	}
+	st.AddPoints("u", "viewer", 5)
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the database was not created at the path given: %v", err)
+	}
+	if st, err = Open(path); err != nil || st.Get("u", "").Points != 5 {
+		t.Fatalf("reopening %q: %v", path, err)
+	}
+	st.Close()
 }
 
 func schemaVersionOf(t *testing.T, db *sql.DB) int {
