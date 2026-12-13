@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/NotTsunami/lightspeed/internal/config"
 	"github.com/NotTsunami/lightspeed/internal/loyalty"
@@ -47,7 +49,7 @@ func init() {
 		"uptime":      {run: noArgs((*Bot).cmdUptime), listed: true},
 		"followage":   {run: (*Bot).cmdFollowage, listed: true},
 		"watchtime":   {run: (*Bot).cmdWatchtime, feature: loyaltyOn, listed: true},
-		"commands":    {run: noArgs((*Bot).cmdCommands)},
+		"commands":    {run: (*Bot).cmdCommands},
 		"8ball":       {run: (*Bot).cmdEightBall, feature: func(c *config.Config) bool { return c.Fun.Enabled }, listed: true},
 		"so":          {run: (*Bot).cmdShoutout, feature: func(c *config.Config) bool { return c.Shoutout.Enabled }, modOnly: true},
 		"permit":      {run: (*Bot).cmdPermit, feature: func(c *config.Config) bool { return c.Filters.Enabled }, modOnly: true},
@@ -268,20 +270,116 @@ func pointsVerb(amount int64) (verb, prep string, shown int64) {
 	return "added", "to", amount
 }
 
-// cmdCommands lists the custom commands and the listed built-ins that can run.
-func (b *Bot) cmdCommands(m Message) {
+// commandsCooldown spaces repeats of one !commands answer, channel-wide, so a
+// raid asking at once gets one reply. The broadcaster, mods and VIPs skip it.
+const commandsCooldown = 30 * time.Second
+
+// commandsPageRunes bounds the names on one !commands page. With the mention,
+// the header and the footer the reply stays one chat message.
+const commandsPageRunes = 380
+
+// cmdCommands handles `!commands [custom] [page]`. Without "custom" it lists
+// the built-ins the caller can run; with it, the text commands. Either answer
+// is one message, with a footer naming the next page when there is one.
+// Mod-only commands are listed only to those who can run them.
+func (b *Bot) cmdCommands(m Message, args []string) {
 	p := b.cfg.Commands.Prefix
+	mod := isPrivileged(m.User.Badges)
+	custom := len(args) > 0 && strings.EqualFold(args[0], "custom")
+	if custom {
+		args = args[1:]
+	}
+	page := 1
+	if len(args) > 0 {
+		n, err := strconv.Atoi(args[0])
+		if err != nil || n < 1 || len(args) > 1 {
+			b.reply(m, "usage: commands [custom] [page]")
+			return
+		}
+		page = n
+	}
+
+	header, more := "commands:", p+"commands"
+	names := b.builtinNames(mod)
+	if custom {
+		header, more = "text commands:", p+"commands custom"
+		names = b.textCommandNames(mod)
+	}
+	pages := paginate(names, commandsPageRunes)
+	switch {
+	case len(pages) == 0 && custom:
+		b.reply(m, "there are no text commands.")
+		return
+	case len(pages) == 0:
+		b.reply(m, "no commands are available.")
+		return
+	case page > len(pages):
+		b.reply(m, fmt.Sprintf("there %s only %s.", map[bool]string{true: "is", false: "are"}[len(pages) == 1], plural(int64(len(pages)), "page")))
+		return
+	}
+	if !isExempt(m.User.Badges) && !b.listCD.try(fmt.Sprintf("%t:%d", custom, page), commandsCooldown, time.Now()) {
+		return
+	}
+
+	line := header + " " + strings.Join(pages[page-1], " ")
+	switch {
+	case page < len(pages):
+		line += fmt.Sprintf(" (%d/%d, next: %s %d)", page, len(pages), more, page+1)
+	case len(pages) > 1:
+		line += fmt.Sprintf(" (%d/%d)", page, len(pages))
+	}
+	if !custom && page == len(pages) && len(b.textCommandNames(mod)) > 0 {
+		line += " · text commands: " + p + "commands custom"
+	}
+	b.reply(m, line)
+}
+
+// builtinNames lists, with the prefix, the built-ins the caller can run: the
+// listed ones, plus the mod-only ones for a moderator.
+func (b *Bot) builtinNames(mod bool) []string {
 	var names []string
 	for name, bc := range builtins {
-		if bc.listed && b.available(name, bc) {
-			names = append(names, p+name)
+		if b.available(name, bc) && (bc.listed || mod && bc.modOnly) {
+			names = append(names, b.cfg.Commands.Prefix+name)
 		}
 	}
-	b.customMu.RLock()
-	for name := range b.custom {
-		names = append(names, p+name)
-	}
-	b.customMu.RUnlock()
 	slices.Sort(names)
-	b.reply(m, "commands: "+strings.Join(names, " "))
+	return names
+}
+
+// textCommandNames lists, with the prefix, the text commands the caller can
+// run.
+func (b *Bot) textCommandNames(mod bool) []string {
+	b.customMu.RLock()
+	defer b.customMu.RUnlock()
+	var names []string
+	for name, cc := range b.custom {
+		if mod || !cc.ModOnly {
+			names = append(names, b.cfg.Commands.Prefix+name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// paginate packs names, in order, into pages of at most budget runes when
+// joined with spaces. A name longer than budget gets a page of its own.
+func paginate(names []string, budget int) [][]string {
+	var pages [][]string
+	var cur []string
+	used := 0
+	for _, name := range names {
+		n := utf8.RuneCountInString(name)
+		if len(cur) > 0 && used+1+n > budget {
+			pages, cur, used = append(pages, cur), nil, 0
+		}
+		if len(cur) > 0 {
+			used++
+		}
+		cur, used = append(cur, name), used+n
+	}
+	if len(cur) > 0 {
+		pages = append(pages, cur)
+	}
+	return pages
 }

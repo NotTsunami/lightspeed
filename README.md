@@ -30,7 +30,7 @@ Streamlabs, runs on your own machine, and talks only to Twitch.
 | `!duel <@user> <amount>` | Everyone | Challenge a chatter, who answers with `!accept` or `!decline`. |
 | `!watchtime [@user]`, `!followage [@user]`, `!uptime` | Everyone | Viewer and stream info. |
 | `!8ball <question>` | Everyone | Ask the magic 8-ball. |
-| `!commands` (`!help`) | Everyone | List the available commands. |
+| `!commands [custom] [page]` (`!help`) | Everyone | List the built-in commands, or with `custom` the text commands. Mods also see the mod-only ones. |
 | `!addpoints <@user\|all> <amount>` | Mods | Add points, or deduct with a negative amount. |
 | `!so <@user>` (`!shoutout`) | Mods | Shout out another streamer. |
 | `!permit <@user>` | Mods | Let a viewer post links for a minute. |

@@ -254,6 +254,7 @@ func TestDispatchGates(t *testing.T) {
 		t.Errorf("target balance = %d after loyalty-off addpoints, want unchanged 60", p)
 	}
 	b.lastCmd = newCooldowns()
+	b.listCD = newCooldowns()
 	b.HandleEvent(chatEvent("9", "third", "!help", nil))
 	got = nextLine(t, b)
 	for _, hidden := range []string{"!points", "!leaderboard", "!give", "!gamble", "!stats", "!duel", "!watchtime"} {

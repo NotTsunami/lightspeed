@@ -38,7 +38,7 @@ func TestCommandAddEditRemove(t *testing.T) {
 	if got := asMod(t, b, "!discord"); got != "Now at https://discord.gg/new" {
 		t.Fatalf("the edited command said %q", got)
 	}
-	if got := asMod(t, b, "!help"); !strings.Contains(got, "!discord") {
+	if got := asMod(t, b, "!help custom"); !strings.Contains(got, "!discord") {
 		t.Fatalf("!commands = %q, want it to list !discord", got)
 	}
 

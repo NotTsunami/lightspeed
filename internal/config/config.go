@@ -148,7 +148,7 @@ var BuiltinCommands = []BuiltinCommand{
 	{"uptime", nil, "Show how long the stream has been live."},
 	{"followage", nil, "Show how long you (or another user) have followed the channel."},
 	{"watchtime", nil, "Show how long you (or another chatter) have watched the stream."},
-	{"commands", []string{"help"}, "List the available commands."},
+	{"commands", []string{"help"}, "List the built-in commands; `commands custom` lists the text commands."},
 	{"8ball", []string{"eightball"}, "Fun: ask the magic 8-ball a yes/no question."},
 	{"stats", []string{"gamblestats"}, "Show your (or another chatter's) gamble record."},
 	{"so", []string{"shoutout"}, "Mod-only: shout out another streamer."},
