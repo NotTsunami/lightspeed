@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/BurntSushi/toml"
 
@@ -386,6 +387,7 @@ func (c *Config) applyDefaults() {
 func (c *Config) Normalize() {
 	c.Twitch.Channel = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(c.Twitch.Channel, "#")))
 	c.Auth.ClientID = strings.TrimSpace(c.Auth.ClientID)
+	c.Commands.Prefix = strings.TrimSpace(c.Commands.Prefix)
 	if c.Commands.Prefix == "" {
 		c.Commands.Prefix = "!"
 	}
@@ -415,6 +417,12 @@ func (c *Config) Normalize() {
 	c.Events.GiftSubMessage = strings.TrimSpace(StripControl(c.Events.GiftSubMessage))
 	c.Events.FollowMessage = strings.TrimSpace(StripControl(c.Events.FollowMessage))
 	c.Events.RaidMessage = strings.TrimSpace(StripControl(c.Events.RaidMessage))
+
+	// Timers post on their own, so they are cleaned like the other chat text.
+	for i := range c.Timers {
+		c.Timers[i].Name = strings.TrimSpace(StripControl(c.Timers[i].Name))
+		c.Timers[i].Message = strings.TrimSpace(StripControl(c.Timers[i].Message))
+	}
 
 	c.Stimulus.Message = messageOrDefault(c.Stimulus.Message, DefaultStimulusMessage)
 	c.Shoutout.Message = messageOrDefault(c.Shoutout.Message, DefaultShoutoutMessage)
@@ -482,14 +490,15 @@ func messageOrDefault(s, def string) string {
 	return s
 }
 
-// StripControl turns newlines and tabs into spaces and drops other control
-// characters.
+// StripControl turns line breaks (including Unicode's NEL and line and
+// paragraph separators) and tabs into spaces, and drops other control
+// characters and bidi overrides, which could reorder how a line reads.
 func StripControl(s string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
-		case r == '\n' || r == '\r' || r == '\t':
+		case r == '\n' || r == '\r' || r == '\t' || r == '\u0085' || r == ' ' || r == ' ':
 			return ' '
-		case r < 0x20 || r == 0x7f:
+		case unicode.IsControl(r), isBidiControl(r):
 			return -1
 		default:
 			return r
@@ -497,10 +506,24 @@ func StripControl(s string) string {
 	}, s)
 }
 
-// startsWithCommandSigil reports whether Twitch would run s as a chat command
+// isBidiControl reports whether r is a bidi embedding, override or isolate.
+// The plain direction marks (U+200E, U+200F) are left alone.
+func isBidiControl(r rune) bool {
+	return r >= '‪' && r <= '‮' || r >= '⁦' && r <= '⁩'
+}
+
+// TrimInvisibleLeft drops leading whitespace and invisible format characters
+// (zero-width spaces, BOMs), which can hide what a line starts with.
+func TrimInvisibleLeft(s string) string {
+	return strings.TrimLeftFunc(s, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.Is(unicode.Cf, r)
+	})
+}
+
+// StartsWithCommandSigil reports whether Twitch would run s as a chat command
 // ("/ban", ".timeout").
-func startsWithCommandSigil(s string) bool {
-	s = strings.TrimSpace(s)
+func StartsWithCommandSigil(s string) bool {
+	s = TrimInvisibleLeft(s)
 	return strings.HasPrefix(s, "/") || strings.HasPrefix(s, ".")
 }
 
@@ -525,6 +548,9 @@ func (c *Config) Validate() error {
 	// Negative takes points on a win; huge values overflow the payout.
 	if c.Gamble.PayoutMultiplier < 0 || c.Gamble.PayoutMultiplier > 1000 {
 		return fmt.Errorf("gamble.payout_multiplier must be between 0 and 1000")
+	}
+	if err := validatePrefix(c.Commands.Prefix); err != nil {
+		return err
 	}
 	switch c.Filters.ProfanityAction {
 	case "delete", "timeout", "warn":
@@ -564,7 +590,7 @@ func (c *Config) Validate() error {
 		if cc.Response == "" {
 			return fmt.Errorf("custom command %q has an empty response", cc.Name)
 		}
-		if startsWithCommandSigil(cc.Response) {
+		if StartsWithCommandSigil(cc.Response) {
 			return fmt.Errorf("custom command %q response may not start with '/' or '.'. Twitch would run it as a chat command", cc.Name)
 		}
 		// Dispatch always picks the built-in, so the custom one would never run.
@@ -597,6 +623,30 @@ func (c *Config) Validate() error {
 		if t.Message == "" {
 			return fmt.Errorf("timer %q has an empty message", t.Name)
 		}
+		if StartsWithCommandSigil(t.Message) {
+			return fmt.Errorf("timer %q message may not start with '/' or '.'. Twitch would run it as a chat command", t.Name)
+		}
+	}
+	return nil
+}
+
+// maxPrefixRunes bounds the command prefix; a long one is a typo.
+const maxPrefixRunes = 5
+
+// validatePrefix checks that viewers can type the command prefix: no spaces
+// or invisible characters, and no '/' or '.', which Twitch's chat claims for
+// its own commands.
+func validatePrefix(p string) error {
+	if n := len([]rune(p)); n == 0 || n > maxPrefixRunes {
+		return fmt.Errorf("commands.prefix must be 1 to %d characters", maxPrefixRunes)
+	}
+	for _, r := range p {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || isBidiControl(r) {
+			return fmt.Errorf("commands.prefix may not contain spaces or invisible characters")
+		}
+	}
+	if StartsWithCommandSigil(p) {
+		return fmt.Errorf("commands.prefix may not start with '/' or '.'. Twitch's chat treats those as its own commands")
 	}
 	return nil
 }

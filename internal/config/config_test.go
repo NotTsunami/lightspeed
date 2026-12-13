@@ -371,3 +371,54 @@ func TestSaveRoundTrip(t *testing.T) {
 		t.Fatalf("a config with removed keys should still load: %v", err)
 	}
 }
+
+// TestCommandPrefixValidation accepts a typeable prefix and rejects ones
+// viewers can't use.
+func TestCommandPrefixValidation(t *testing.T) {
+	for _, p := range []string{"!", "?", "~~", "  !  "} {
+		c := baseValid()
+		c.Commands.Prefix = p
+		c.Normalize()
+		if err := c.Validate(); err != nil {
+			t.Errorf("prefix %q rejected: %v", p, err)
+		}
+	}
+	for _, p := range []string{"/", ".", "! x", "!\u200b", "!\x01", "toolong"} {
+		c := baseValid()
+		c.Commands.Prefix = p
+		c.Normalize()
+		if err := c.Validate(); err == nil {
+			t.Errorf("prefix %q accepted", p)
+		}
+	}
+}
+
+// TestTimerMessagesCleaned strips control characters and rejects a message
+// Twitch would run as a command.
+func TestTimerMessagesCleaned(t *testing.T) {
+	c := baseValid()
+	c.Timers = []TimerConfig{{Name: "t", IntervalSeconds: 60, Message: " follow!\r\n/ban x "}}
+	c.Normalize()
+	if got := c.Timers[0].Message; got != "follow!  /ban x" {
+		t.Fatalf("timer message = %q", got)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("valid timer rejected: %v", err)
+	}
+
+	c.Timers = []TimerConfig{{Name: "t", IntervalSeconds: 60, Message: "\u200b/ban x"}}
+	c.Normalize()
+	if err := c.Validate(); err == nil {
+		t.Fatal("timer starting with a hidden '/' accepted")
+	}
+}
+
+// TestCustomResponseHiddenSigil rejects a '/' behind invisible characters.
+func TestCustomResponseHiddenSigil(t *testing.T) {
+	c := baseValid()
+	c.Commands.Custom = []CustomCommand{{Name: "x", Response: "\u00a0\u200b/ban someone"}}
+	c.Normalize()
+	if err := c.Validate(); err == nil {
+		t.Fatal("custom response with a hidden '/' accepted")
+	}
+}

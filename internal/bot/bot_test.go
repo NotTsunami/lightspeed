@@ -312,3 +312,55 @@ func TestMentionName(t *testing.T) {
 		}
 	}
 }
+
+// TestSanitizeOutbound defuses a leading '/' or '.', even behind whitespace
+// or zero-width characters, and drops control and bidi characters.
+func TestSanitizeOutbound(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"hello", "hello"},
+		{"/ban someone", " /ban someone"},
+		{"  .timeout x", " .timeout x"},
+		{"\u3000/ban x", " /ban x"},
+		{"\u200b/ban x", " /ban x"},
+		{"\ufeff.mod x", " .mod x"},
+		{"a\u2028b\u0085c", "a b c"},
+		{"x\u202egnp.exe", "xgnp.exe"},
+		{"bell\x07\u009b", "bell"},
+		{"ok 1/2 or .5", "ok 1/2 or .5"},
+	}
+	for _, c := range cases {
+		if got := sanitizeOutbound(c.in); got != c.want {
+			t.Errorf("sanitizeOutbound(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// TestSayGuardsEveryPart: a long line split at a space can't leave a '/' or
+// '.' at the start of a later part, and no part goes over the limit.
+func TestSayGuardsEveryPart(t *testing.T) {
+	b := newTestBot(&config.Config{})
+	head := strings.Repeat("a", maxChatRunes-2)
+	b.say(head + " /ban victim")
+	var parts []string
+	for {
+		p, ok := recvOut(b.outbound)
+		if !ok {
+			break
+		}
+		parts = append(parts, p)
+	}
+	if len(parts) != 2 {
+		t.Fatalf("got %d parts, want 2: %q", len(parts), parts)
+	}
+	for _, p := range parts {
+		if config.StartsWithCommandSigil(p) && !strings.HasPrefix(p, " ") {
+			t.Errorf("part runs as a command: %q", p)
+		}
+		if n := len([]rune(p)); n > maxChatRunes {
+			t.Errorf("part has %d runes, over the %d limit", n, maxChatRunes)
+		}
+	}
+	if parts[1] != " /ban victim" {
+		t.Errorf("second part = %q, want it defused", parts[1])
+	}
+}

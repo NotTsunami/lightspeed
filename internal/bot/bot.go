@@ -479,7 +479,10 @@ const maxChatRunes = 500
 // say queues text for the sender, split to fit Twitch's length limit. When the
 // queue is full the line is dropped rather than blocking the pipeline.
 func (b *Bot) say(text string) {
-	for _, part := range splitMessage(sanitizeOutbound(text), maxChatRunes) {
+	// Each part is checked on its own: a split can leave a '/' or '.' at the
+	// start of a later part. The limit leaves room for the space that adds.
+	for _, part := range splitMessage(config.StripControl(text), maxChatRunes-1) {
+		part = sanitizeOutbound(part)
 		select {
 		case b.outbound <- part:
 		default:
@@ -514,13 +517,14 @@ func splitMessage(text string, limit int) []string {
 	return out
 }
 
-// sanitizeOutbound is the last check on everything the bot sends: it strips
-// control characters and prefixes a space to a leading '/' or '.', so text
-// can't run as a chat command.
+// sanitizeOutbound is the last check on every line the bot sends: it strips
+// control characters and prefixes a space to a leading '/' or '.' (even one
+// behind whitespace or zero-width characters), so text can't run as a chat
+// command.
 func sanitizeOutbound(text string) string {
 	text = config.StripControl(text)
-	if t := strings.TrimLeft(text, " "); strings.HasPrefix(t, "/") || strings.HasPrefix(t, ".") {
-		text = " " + t
+	if config.StartsWithCommandSigil(text) {
+		text = " " + config.TrimInvisibleLeft(text)
 	}
 	return text
 }
